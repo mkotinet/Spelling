@@ -213,8 +213,8 @@ const srv = server.listen(TEST_PORT, async () => {
     assert(appCode.includes('checkAppVersionUpdate'), 'app.js must include checkAppVersionUpdate');
     assert(appCode.includes('isServerVersionNewer'), 'app.js must include isServerVersionNewer');
     assert(appCode.includes('meta[name="app-version"]'), 'app.js must query meta app-version');
-    assert(indexHtml.includes('<meta name="app-version" content="3.7.4">'), 'index.html must include meta app-version 3.7.4');
-    assert(indexHtml.includes('<link rel="stylesheet" href="style.css?v=3.7.4">'), 'index.html must cache-bust style.css with v3.7.4');
+    assert(indexHtml.includes('<meta name="app-version" content="3.7.5">'), 'index.html must include meta app-version 3.7.5');
+    assert(indexHtml.includes('<link rel="stylesheet" href="style.css?v=3.7.5">'), 'index.html must cache-bust style.css with v3.7.5');
     assert(indexHtml.includes('(최대 2개 보유)'), 'index.html must specify (최대 2개 보유)');
 
     // 15. v2.6.1 Ending Collision Fix & Self-Healing Guard check
@@ -297,7 +297,7 @@ const srv = server.listen(TEST_PORT, async () => {
     const verRes = await request('GET', '/api/version');
     assert.strictEqual(verRes.status, 200, 'GET /api/version must return 200');
     assert.strictEqual(verRes.data.success, true, 'GET /api/version success must be true');
-    assert.strictEqual(verRes.data.version, '3.7.4', 'GET /api/version version must be 3.7.4');
+    assert.strictEqual(verRes.data.version, '3.7.5', 'GET /api/version version must be 3.7.5');
     const verCc = verRes.headers['cache-control'] || '';
     assert(verCc.includes('no-store'), 'GET /api/version cache-control must include no-store');
 
@@ -524,7 +524,7 @@ const srv = server.listen(TEST_PORT, async () => {
 
     // 30. v3.5.2 Direct Chat Window on Notification Click Verification
     const swCode = fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8');
-    assert(swCode.includes("const CACHE_NAME = 'haru-pwa-v3.7.4';"), 'sw.js must bump cache name');
+    assert(swCode.includes("const CACHE_NAME = 'haru-pwa-v3.7.5';"), 'sw.js must bump cache name');
     assert(swCode.includes("OPEN_CHAT"), 'sw.js must dispatch OPEN_CHAT on click');
     assert(serverCode.includes('/?open=chat&withUser='), 'server.js must send chat target url');
     assert(appCode.includes('handleUrlNavigation()'), 'app.js must implement handleUrlNavigation()');
@@ -537,7 +537,7 @@ const srv = server.listen(TEST_PORT, async () => {
     assert(appCode.includes("this.updateMascotMood('happy'"), 'app.js must update mascot greeting dynamically in renderUserProfile');
 
     // Bug 2: Version badge dynamic & synced
-    assert(indexHtml.includes('id="quickReloadVersionBadge" class="version-badge">v3.7.4</span>'), 'index.html must have v3.7.4 badge');
+    assert(indexHtml.includes('id="quickReloadVersionBadge" class="version-badge">v3.7.5</span>'), 'index.html must have v3.7.5 badge');
     assert(indexHtml.includes('title="v3.5 업데이트 소식 다시 보기"'), 'index.html must have v3.5 whats new title');
     assert(appCode.includes("url.searchParams.set('_v', this.APP_VERSION"), 'app.js must use dynamic APP_VERSION on reload');
 
@@ -1103,11 +1103,57 @@ const srv = server.listen(TEST_PORT, async () => {
     assert(latestAppJs.includes("document.readyState === 'loading'"), 'app.js must check document.readyState === loading');
     assert(latestWwwAppJs.includes("startHaruApp"), 'www/app.js must mirror startHaruApp() function');
     assert(latestWwwAppJs.includes("document.readyState === 'loading'"), 'www/app.js must mirror readyState check');
-    assert(latestAppJs.includes("this.APP_VERSION = metaVer || '3.7.4';"), 'app.js must default to 3.7.4');
-    assert(latestIndexHtml.includes('<script src="app.js?v=3.7.4"></script>'), 'index.html must cache-bust app.js with v3.7.4');
-    assert(latestIndexHtml.includes('<link rel="stylesheet" href="style.css?v=3.7.4">'), 'index.html must cache-bust style.css with v3.7.4');
-    assert(latestSwJs.includes("const CACHE_NAME = 'haru-pwa-v3.7.4';"), 'sw.js must define haru-pwa-v3.7.4 cache name');
-    assert.strictEqual(latestVerJson.version, '3.7.4', 'version.json must be 3.7.4');
+    assert(latestAppJs.includes("this.APP_VERSION = metaVer || '3.7.5';"), 'app.js must default to 3.7.5');
+    assert(latestIndexHtml.includes('<script src="app.js?v=3.7.5"></script>'), 'index.html must cache-bust app.js with v3.7.5');
+    assert(latestIndexHtml.includes('<link rel="stylesheet" href="style.css?v=3.7.5">'), 'index.html must cache-bust style.css with v3.7.5');
+    assert(latestSwJs.includes("const CACHE_NAME = 'haru-pwa-v3.7.5';"), 'sw.js must define haru-pwa-v3.7.5 cache name');
+    assert.strictEqual(latestVerJson.version, '3.7.5', 'version.json must be 3.7.5');
+
+    // 44. v3.7.5 Comprehensive Security, Crash Fixes, IME, Lazy Loading & Guidelines Verification
+    console.log('Testing Section 44: v3.7.5 Security Hardening, Runtime Crash Fixes, IME & Lazy Loading...');
+    // P0 Security: Sensitive static paths must return 403 Forbidden
+    for (const sensitivePath of ['/data/users.json', '/.git/config', '/server.js', '/package.json', '/docker-compose.yml']) {
+      const secRes = await request('GET', sensitivePath);
+      assert.strictEqual(secRes.status, 403, `Sensitive path ${sensitivePath} must be blocked with 403`);
+    }
+    // P0 Security: Unauthenticated /api/git/sync must return 403
+    const unauthGitRes = await request('POST', '/api/git/sync', {}, {});
+    assert.strictEqual(unauthGitRes.status, 403, 'POST /api/git/sync without admin auth must return 403');
+    // P0 Security: 1:1 Chat IDOR must return 403
+    const idorChatRes = await request('GET', '/api/chat/thread?roomId=' + encodeURIComponent('Ljh_도비사랑녀'), { 'Authorization': `Bearer ${userToken}` });
+    assert.strictEqual(idorChatRes.status, 403, 'GET /api/chat/thread for unrelated 1:1 roomId must return 403');
+    // P1 Security: Security headers & fake image upload magic-bytes check
+    assert.strictEqual(verRes.headers['x-content-type-options'], 'nosniff', 'Responses must include X-Content-Type-Options: nosniff');
+    assert.strictEqual(verRes.headers['x-frame-options'], 'SAMEORIGIN', 'Responses must include X-Frame-Options: SAMEORIGIN');
+    const fakePhotoRes = await request('POST', '/api/messages/upload-photo', { 'Authorization': `Bearer ${userToken}` }, {
+      imageBase64: 'data:image/png;base64,' + Buffer.from('<script>alert(1)</script>').toString('base64')
+    });
+    assert.strictEqual(fakePhotoRes.status, 400, 'Fake non-image base64 upload must be rejected with 400');
+    // P1 Security: scrypt salted password hash on newly registered test user
+    const dbCheck = JSON.parse(fs.readFileSync(usersFilePath, 'utf8'));
+    assert(dbCheck.users[testUsername] && dbCheck.users[testUsername].passwordHash.startsWith('scrypt:'), 'New user passwordHash must use salted scrypt');
+
+    // P0 Runtime Crash Fixes & XSS Escaping
+    assert(latestAppJs.includes('function escapeHtml(str)'), 'app.js must define escapeHtml()');
+    assert(!latestAppJs.includes("this.switchView('ranking')"), 'app.js must not call nonexistent view ranking');
+    assert(!latestAppJs.includes("getElementById('rankingList')"), 'app.js must not query nonexistent #rankingList');
+    assert(latestAppJs.includes("this.switchView('leaderboard', true)"), 'renderBattleRankings must use leaderboard view');
+    assert(!latestAppJs.includes('this.fetchLeaderboard('), 'app.js must not call undefined fetchLeaderboard()');
+    assert(!latestAppJs.includes('this.updateUserStatsDisplay('), 'app.js must not call undefined updateUserStatsDisplay()');
+    assert(!latestAppJs.includes('async syncGitRepo()'), 'dead syncGitRepo() must be removed');
+
+    // P1 Korean IME Guard & 19.8MB On-Demand Subject Bank Lazy Loading
+    assert((latestAppJs.match(/e\.isComposing \|\| e\.keyCode === 229/g) || []).length >= 2, 'app.js must guard both Enter keydown handlers for Korean IME');
+    assert(!latestIndexHtml.includes('<script src="idiom_questions.js'), 'index.html must not eagerly load idiom_questions.js');
+    assert(!latestIndexHtml.includes('<script src="hanja_questions.js'), 'index.html must not eagerly load hanja_questions.js');
+    assert(!latestIndexHtml.includes('<script src="english_questions.js'), 'index.html must not eagerly load english_questions.js');
+    assert(latestAppJs.includes('this._loadingScripts'), 'app.js must coalesce concurrent dynamic script loads');
+
+    // P2 Guidelines Compliance (Rule 16, 17, 18)
+    assert(Array.isArray(latestVerJson.features) && latestVerJson.features.length >= 4, 'version.json must include features array (Rule 16)');
+    assert(latestIndexHtml.includes('id="whatsNewFeatureList"'), 'index.html must include #whatsNewFeatureList for dynamic cards (Rule 16)');
+    assert(!latestIndexHtml.includes('user-scalable=no'), 'index.html viewport must not block pinch-to-zoom (Rule 17 / WCAG)');
+    assert(fs.existsSync(path.join(__dirname, '../트러블슈팅.md')), '트러블슈팅.md must exist in project root (Rule 18)');
 
     // Clean up custom battle room
     const battleRoomsFile2 = path.join(__dirname, '../data/battle_rooms.json');

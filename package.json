@@ -1,6 +1,6 @@
 {
   "name": "spelling_app",
-  "version": "3.1.1",
+  "version": "3.7.5",
   "description": "국어 맞춤법, 한자·고사성어, 속담, 영어 퀴즈 하이브리드 모바일 앱 (iOS/Android/Web) - 하루맞춤",
   "main": "server.js",
   "directories": {
@@ -19,7 +19,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mkotinet/spelling_app.git"
+    "url": "git+https://github.com/mkotinet/Spelling.git"
   },
   "keywords": [
     "korean",
@@ -37,9 +37,9 @@
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/mkotinet/spelling_app/issues"
+    "url": "https://github.com/mkotinet/Spelling/issues"
   },
-  "homepage": "https://github.com/mkotinet/spelling_app#readme",
+  "homepage": "https://github.com/mkotinet/Spelling#readme",
   "dependencies": {
     "@capacitor/android": "^8.6.2",
     "@capacitor/app": "^8.1.2",

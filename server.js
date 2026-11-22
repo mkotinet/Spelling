@@ -160,9 +160,21 @@ function loadDB() {
   return { users: {}, tokens: {} };
 }
 
+function atomicWriteJSON(filePath, data) {
+  const payload = JSON.stringify(data, null, 2);
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    fs.writeFileSync(tmpPath, payload, "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    fs.writeFileSync(filePath, payload, "utf8");
+  }
+}
+
 function saveDB(db) {
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), "utf8");
+    atomicWriteJSON(DB_FILE, db);
   } catch (e) {
     console.error("DB Save Error:", e);
   }
@@ -183,7 +195,7 @@ function loadLogs() {
 function saveLogs(logs) {
   try {
     const trimmed = logs.slice(-1000);
-    fs.writeFileSync(LOGS_FILE, JSON.stringify(trimmed, null, 2), "utf8");
+    atomicWriteJSON(LOGS_FILE, trimmed);
   } catch (e) {
     console.error("Logs Save Error:", e);
   }
@@ -204,7 +216,7 @@ function loadMessages() {
 function saveMessages(messages) {
   try {
     const trimmed = (messages || []).slice(-1000);
-    fs.writeFileSync(MESSAGES_FILE, JSON.stringify(trimmed, null, 2), "utf8");
+    atomicWriteJSON(MESSAGES_FILE, trimmed);
   } catch (e) {
     console.error("Messages Save Error:", e);
   }
@@ -224,7 +236,7 @@ function loadGroups() {
 
 function saveGroups(groups) {
   try {
-    fs.writeFileSync(GROUPS_FILE, JSON.stringify(groups || [], null, 2), "utf8");
+    atomicWriteJSON(GROUPS_FILE, groups || []);
   } catch (e) {
     console.error("Groups Save Error:", e);
   }
@@ -244,7 +256,7 @@ function loadBattleRooms() {
 
 function saveBattleRooms(rooms) {
   try {
-    fs.writeFileSync(BATTLE_ROOMS_FILE, JSON.stringify(rooms || [], null, 2), "utf8");
+    atomicWriteJSON(BATTLE_ROOMS_FILE, rooms || []);
   } catch (e) {
     console.error("Battle Rooms Save Error:", e);
   }
@@ -900,8 +912,36 @@ function recordAccessLog(username, action, ip, userAgent, details = {}) {
   return entry;
 }
 
-function hashPassword(password) {
+function hashPasswordLegacy(password) {
   return crypto.createHash("sha256").update(password + "haru_salt_2026").digest("hex");
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(password), salt, 32).toString("hex");
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || typeof storedHash !== "string") return false;
+  if (storedHash.startsWith("scrypt:")) {
+    const parts = storedHash.split(":");
+    if (parts.length !== 3) return false;
+    const [, salt, keyHex] = parts;
+    try {
+      const derived = crypto.scryptSync(String(password), salt, 32);
+      const expected = Buffer.from(keyHex, "hex");
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch (_) {
+      return false;
+    }
+  }
+  // Legacy SHA-256 fallback with constant-time comparison
+  const legacyBuf = Buffer.from(hashPasswordLegacy(password), "utf8");
+  const storedBuf = Buffer.from(storedHash, "utf8");
+  if (legacyBuf.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(legacyBuf, storedBuf);
 }
 
 function generateToken() {
@@ -920,7 +960,7 @@ function getPushSubscriptions() {
 
 function savePushSubscriptions(subs) {
   try {
-    fs.writeFileSync(PUSH_SUBS_FILE, JSON.stringify(subs, null, 2), "utf8");
+    atomicWriteJSON(PUSH_SUBS_FILE, subs);
   } catch (e) {
     console.error("[Web Push] Failed to save push subscriptions:", e);
   }
@@ -976,28 +1016,113 @@ const MIME_TYPES = {
   ".md": "text/markdown; charset=utf-8"
 };
 
-// Request Body Parser Helper
-function parseJSONBody(req) {
+// Security Headers & CORS Allowlist (v3.7.5)
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
+};
+
+function getAllowedCorsOrigin(req) {
+  const origin = req && req.headers && req.headers.origin;
+  if (!origin) return "https://haru.danminlove.com";
+  if (
+    origin === "https://haru.danminlove.com" ||
+    origin === "capacitor://localhost" ||
+    origin === "ionic://localhost" ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+  ) {
+    return origin;
+  }
+  return "https://haru.danminlove.com";
+}
+
+// Auth Rate Limiter (15 min sliding window: 20 attempts for remote IP, 200 for localhost/test)
+const authRateMap = new Map();
+function checkAuthRateLimit(ip) {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const isLoopback = !ip || ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  const maxAttempts = isLoopback ? 200 : 20;
+  const key = ip || "unknown";
+  const list = (authRateMap.get(key) || []).filter(ts => now - ts < windowMs);
+  if (list.length >= maxAttempts) {
+    authRateMap.set(key, list);
+    return false;
+  }
+  list.push(now);
+  authRateMap.set(key, list);
+  return true;
+}
+
+// Cached git commit hash & version.json mtime cache (avoid per-request execSync blocking)
+const SERVER_GIT_COMMIT = (() => {
+  try {
+    return execSync("git rev-parse --short HEAD", { cwd: __dirname, timeout: 1000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  } catch (e) {
+    return "";
+  }
+})();
+let _cachedVersionMeta = null;
+let _cachedVersionMtime = 0;
+
+function getCachedVersionMeta() {
+  const vFile = path.join(__dirname, "version.json");
+  try {
+    if (fs.existsSync(vFile)) {
+      const mtime = fs.statSync(vFile).mtimeMs;
+      if (!_cachedVersionMeta || mtime !== _cachedVersionMtime) {
+        _cachedVersionMeta = JSON.parse(fs.readFileSync(vFile, "utf8"));
+        _cachedVersionMtime = mtime;
+      }
+      return { ..._cachedVersionMeta };
+    }
+  } catch (e) {}
+  return { version: "3.7.5", build: "20261122_2130" };
+}
+
+// Request Body Parser Helper with Payload Size Cap (DoS Protection)
+function parseJSONBody(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let body = "";
-    req.on("data", chunk => body += chunk);
+    let byteLen = 0;
+    let aborted = false;
+    req.on("data", chunk => {
+      if (aborted) return;
+      byteLen += Buffer.byteLength(chunk);
+      if (byteLen > maxBytes) {
+        aborted = true;
+        const err = new Error("Payload Too Large");
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      body += chunk;
+    });
     req.on("end", () => {
+      if (aborted) return;
       try {
         resolve(body ? JSON.parse(body) : {});
       } catch (err) {
         reject(new Error("Invalid JSON"));
       }
     });
-    req.on("error", reject);
+    req.on("error", err => {
+      if (!aborted) reject(err);
+    });
   });
 }
 
 function sendJSON(res, status, obj) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": res._corsOrigin || "https://haru.danminlove.com",
+    "Vary": "Origin",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization"
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    ...SECURITY_HEADERS
   });
   res.end(JSON.stringify(obj));
 }
@@ -1017,13 +1142,16 @@ const server = http.createServer(async (req, res) => {
   const pathname = parsedUrl.pathname;
   const clientIp = getClientIp(req);
   const userAgent = req.headers["user-agent"] || "-";
+  res._corsOrigin = getAllowedCorsOrigin(req);
 
   // CORS Preflight
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
-      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Origin": res._corsOrigin,
+      "Vary": "Origin",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization"
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      ...SECURITY_HEADERS
     });
     return res.end();
   }
@@ -1035,6 +1163,9 @@ const server = http.createServer(async (req, res) => {
   // 1. 회원가입 (Register)
   if (req.method === "POST" && pathname === "/api/auth/register") {
     try {
+      if (!checkAuthRateLimit(clientIp)) {
+        return sendJSON(res, 429, { success: false, message: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." });
+      }
       const { username, password, grade, avatar } = await parseJSONBody(req);
       if (!username || !password) {
         return sendJSON(res, 400, { success: false, message: "아이디와 비밀번호를 입력해 주세요." });
@@ -1089,13 +1220,16 @@ const server = http.createServer(async (req, res) => {
 
       return sendJSON(res, 201, { success: true, token, user: userSafe });
     } catch (e) {
-      return sendJSON(res, 500, { success: false, message: e.message });
+      return sendJSON(res, e.statusCode || 500, { success: false, message: e.statusCode === 413 ? "요청 데이터 용량이 너무 큽니다." : e.message });
     }
   }
 
   // 2. 로그인 (Login)
   if (req.method === "POST" && pathname === "/api/auth/login") {
     try {
+      if (!checkAuthRateLimit(clientIp)) {
+        return sendJSON(res, 429, { success: false, message: "로그인 시도가 너무 많습니다. 15분 후 다시 시도해 주세요." });
+      }
       const { username, password } = await parseJSONBody(req);
       if (!username || !password) {
         return sendJSON(res, 400, { success: false, message: "아이디와 비밀번호를 입력해 주세요." });
@@ -1104,9 +1238,14 @@ const server = http.createServer(async (req, res) => {
       const db = loadDB();
       const user = db.users[trimmedUser];
 
-      if (!user || user.passwordHash !== hashPassword(password)) {
+      if (!user || !verifyPassword(password, user.passwordHash)) {
         recordAccessLog(trimmedUser, "LOGIN_FAIL", clientIp, userAgent, { reason: "인증 실패" });
         return sendJSON(res, 401, { success: false, message: "아이디 또는 비밀번호가 일치하지 않습니다." });
+      }
+
+      // Seamless security upgrade: migrate legacy SHA-256 hash to salted scrypt on successful login
+      if (user.passwordHash && !user.passwordHash.startsWith("scrypt:")) {
+        user.passwordHash = hashPassword(password);
       }
 
       const token = generateToken();
@@ -1120,7 +1259,7 @@ const server = http.createServer(async (req, res) => {
 
       return sendJSON(res, 200, { success: true, token, user: userSafe });
     } catch (e) {
-      return sendJSON(res, 500, { success: false, message: e.message });
+      return sendJSON(res, e.statusCode || 500, { success: false, message: e.statusCode === 413 ? "요청 데이터 용량이 너무 큽니다." : e.message });
     }
   }
 
@@ -1362,9 +1501,16 @@ const server = http.createServer(async (req, res) => {
     return sendJSON(res, 200, { success: true, logs: logs.slice(-1000).reverse() });
   }
 
-  // 8. 깃허브 자동 동기화 (Git Push/Pull Status)
+  // 8. 깃허브 자동 동기화 (Git Push/Pull Status - Admin Only '단민러브')
   if (pathname === "/api/git/sync" && req.method === "POST") {
     try {
+      const authHeader = req.headers["authorization"] || "";
+      const token = authHeader.replace(/^Bearer\s+/, "") || parsedUrl.searchParams.get("token");
+      const db = loadDB();
+      const username = db.tokens[token];
+      if (!username || username !== "단민러브") {
+        return sendJSON(res, 403, { success: false, message: "관리자('단민러브') 권한이 필요합니다." });
+      }
       const pullRes = runGit("git pull --rebase origin main");
       const addRes = runGit("git add .");
       const commitRes = runGit('git commit -m "auto: synology app update & data sync" || true');
@@ -1381,19 +1527,8 @@ const server = http.createServer(async (req, res) => {
 
   // 9. 앱 버전 확인 및 모바일 자동 업데이트 엔드포인트 (Mobile Auto-Update & Version Check)
   if (pathname === "/api/version" && req.method === "GET") {
-    let verData = { version: "3.4.4", build: "20261116_2010" };
-    try {
-      const vFile = path.join(__dirname, "version.json");
-      if (fs.existsSync(vFile)) {
-        verData = JSON.parse(fs.readFileSync(vFile, "utf8"));
-      }
-    } catch (e) {}
-
-    // Attach git commit hash if available
-    try {
-      const commit = execSync("git rev-parse --short HEAD", { cwd: __dirname, timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-      if (commit) verData.commit = commit;
-    } catch (e) {}
+    const verData = getCachedVersionMeta();
+    if (SERVER_GIT_COMMIT) verData.commit = SERVER_GIT_COMMIT;
 
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
     res.setHeader("Pragma", "no-cache");
@@ -1410,7 +1545,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && pathname === "/api/messages/upload-photo") {
     try {
       const authHeader = req.headers["authorization"] || "";
-      const body = await parseJSONBody(req);
+      const body = await parseJSONBody(req, 8 * 1024 * 1024);
       const token = body.token || authHeader.replace(/^Bearer\s+/, "");
       const db = loadDB();
       const username = db.tokens[token];
@@ -1441,6 +1576,19 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 400, { success: false, message: "사진 용량은 최대 5MB까지 가능합니다." });
       }
 
+      // Magic-byte signature check (prevent disguised non-image uploads)
+      const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+      const isPng = buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+      const isGif = buffer.length >= 4 && buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38;
+      const isWebp = buffer.length >= 12 && buffer.slice(0, 4).toString("ascii") === "RIFF" && buffer.slice(8, 12).toString("ascii") === "WEBP";
+      if (!isJpeg && !isPng && !isGif && !isWebp) {
+        return sendJSON(res, 400, { success: false, message: "지원되는 이미지 파일(JPEG, PNG, GIF, WEBP)만 업로드할 수 있습니다." });
+      }
+      if (isPng) ext = "png";
+      else if (isGif) ext = "gif";
+      else if (isWebp) ext = "webp";
+      else ext = "jpg";
+
       const now = Date.now();
       const safeFileName = `photo_${now}_${crypto.randomBytes(6).toString("hex")}.${ext}`;
       const savedPath = path.join(PHOTOS_DIR, safeFileName);
@@ -1459,7 +1607,7 @@ const server = http.createServer(async (req, res) => {
       });
     } catch (e) {
       console.error("Upload photo error:", e);
-      return sendJSON(res, 500, { success: false, message: e.message });
+      return sendJSON(res, e.statusCode || 500, { success: false, message: e.statusCode === 413 ? "사진 용량이 너무 큽니다." : e.message });
     }
   }
 
@@ -1502,8 +1650,10 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         "Content-Type": cType,
         "Content-Length": stat.size,
-        "Cache-Control": "public, max-age=3600",
-        "Access-Control-Allow-Origin": "*"
+        "Cache-Control": "private, max-age=3600",
+        "Access-Control-Allow-Origin": res._corsOrigin,
+        "Vary": "Origin",
+        ...SECURITY_HEADERS
       });
       fs.createReadStream(targetPhotoPath).pipe(res);
       return;
@@ -1937,12 +2087,21 @@ const server = http.createServer(async (req, res) => {
       };
       thread = messages.filter(m => m.roomId === effectiveRoomId);
     } else {
-      // 1:1 대화방
-      thread = messages.filter(m => 
-        (m.roomId === effectiveRoomId) || 
-        (!m.roomId && withUser && ((m.fromUsername === username && m.toUsername === withUser) || (m.fromUsername === withUser && m.toUsername === username))) ||
-        (!m.roomId && !withUser && effectiveRoomId.includes(m.fromUsername) && effectiveRoomId.includes(m.toUsername))
-      );
+      // 1:1 대화방 (IDOR 차단: 본인이 당사자인 대화방만 열람 허용)
+      const isParticipant = Boolean(withUser) ||
+        effectiveRoomId === username ||
+        effectiveRoomId.startsWith(username + "_") ||
+        effectiveRoomId.endsWith("_" + username);
+      if (!isParticipant) {
+        return sendJSON(res, 403, { success: false, message: "본인이 참여한 1:1 대화방만 볼 수 있습니다." });
+      }
+      thread = messages.filter(m => {
+        const isMyMsg = (m.fromUsername === username || m.toUsername === username);
+        if (!isMyMsg) return false;
+        return (m.roomId === effectiveRoomId) ||
+          (!m.roomId && withUser && ((m.fromUsername === username && m.toUsername === withUser) || (m.fromUsername === withUser && m.toUsername === username))) ||
+          (!m.roomId && !withUser && effectiveRoomId.includes(m.fromUsername) && effectiveRoomId.includes(m.toUsername));
+      });
     }
 
     if (sinceId) {
@@ -2919,10 +3078,12 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 404, { success: false, message: "대결방을 찾을 수 없습니다." });
       }
 
-      // 만약 아직 멤버가 아니라면 (대결방 참여 슬롯이 있는 경우 자동 참여 승인)
+      // 만약 아직 멤버가 아니라면 (대기실 상태이며 정원 여유가 있는 경우에만 안전 참여 승인)
       let joinedJustNow = false;
       if (!room.members.includes(username)) {
-        if (room.status === 'in_progress' || room.status === 'waiting') {
+        const matchType = room.matchType || '1v1';
+        const maxPlayers = matchType === '1v1' ? 2 : (matchType === '1v1v1' ? 3 : 4);
+        if (room.status === 'waiting' && room.members.length < maxPlayers) {
           room.members.push(username);
           if (!room.progress) room.progress = {};
           const defaultInventory = (room.allowItems !== false && (room.settings ? room.settings.allowItems !== false : true)) ? {
@@ -2946,6 +3107,8 @@ const server = http.createServer(async (req, res) => {
             hasRainbow: false
           };
           joinedJustNow = true;
+        } else {
+          return sendJSON(res, 403, { success: false, message: "이미 시작되었거나 정원이 가득 찬 대결방입니다." });
         }
       }
 
@@ -3925,28 +4088,79 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ============================================================
-  // Static File Serving
+  // Static File Serving (Strict Public Allowlist & Sensitive Path Guard)
   // ============================================================
-  let safePath = path.normalize(pathname);
+  let decodedPath = pathname;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch (e) {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+    return res.end("Bad Request");
+  }
+
+  let safePath = path.posix.normalize(decodedPath.replace(/\\/g, "/"));
   if (safePath === "/" || safePath === "") {
     safePath = "/index.html";
   }
 
-  const filePath = path.join(__dirname, safePath);
+  // Block hidden files/dirs (/.git, /.env), traversal, backend files, and internal dirs (/data, /scripts, /tests, etc.)
+  const pathSegments = safePath.split("/").filter(Boolean);
+  const BLOCKED_TOP_DIRS = new Set(["data", "scripts", "tests", "docs", "android", "ios", "vendor", "graphify-out", "node_modules", "www", "releases"]);
+  const PUBLIC_ROOT_FILES = new Set([
+    "index.html", "style.css", "app.js", "sw.js", "manifest.json", "version.json",
+    "questions.js", "idiom_questions.js", "hanja_questions.js", "english_questions.js",
+    "stickers.js", "korean_grammar_validator.js", "favicon.ico", "CNAME"
+  ]);
+  const isHiddenPath = pathSegments.some(seg => seg.startsWith("."));
+  const isBlockedDir = pathSegments.length > 0 && BLOCKED_TOP_DIRS.has(pathSegments[0].toLowerCase());
+  const isSensitiveFile = pathSegments.length === 1 && /\.(js|json|yml|yaml|md|sh|py|env|log|db|sqlite)$/i.test(pathSegments[0]) && !PUBLIC_ROOT_FILES.has(pathSegments[0]);
 
-  // Security check: ensure path is within __dirname
-  if (!filePath.startsWith(__dirname)) {
-    res.writeHead(403);
+  if (safePath.includes("..") || isHiddenPath || isBlockedDir || isSensitiveFile) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
     return res.end("Forbidden");
+  }
+
+  const isAllowedPublicFile =
+    (pathSegments.length === 1 && PUBLIC_ROOT_FILES.has(pathSegments[0])) ||
+    (pathSegments.length >= 2 && pathSegments[0] === "public");
+
+  const rootResolved = path.resolve(__dirname);
+  const filePath = path.resolve(rootResolved, "." + safePath);
+
+  // Strict directory confinement check (with path.sep boundary)
+  if (filePath !== rootResolved && !filePath.startsWith(rootResolved + path.sep)) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+    return res.end("Forbidden");
+  }
+
+  if (!isAllowedPublicFile) {
+    // Fallback to index.html for SPA routes (Strict No-Store Cache Header)
+    const indexFile = path.join(rootResolved, "index.html");
+    fs.readFile(indexFile, (err2, content) => {
+      if (err2) {
+        res.writeHead(404, SECURITY_HEADERS);
+        return res.end("Not Found");
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
+        "Pragma": "no-cache",
+        "Expires": "0",
+        "Surrogate-Control": "no-store",
+        ...SECURITY_HEADERS
+      });
+      res.end(content);
+    });
+    return;
   }
 
   fs.stat(filePath, (err, stats) => {
     if (err || !stats.isFile()) {
       // Fallback to index.html for SPA routing (Strict No-Store Cache Header)
-      const indexFile = path.join(__dirname, "index.html");
+      const indexFile = path.join(rootResolved, "index.html");
       fs.readFile(indexFile, (err2, content) => {
         if (err2) {
-          res.writeHead(404);
+          res.writeHead(404, SECURITY_HEADERS);
           return res.end("Not Found");
         }
         res.writeHead(200, {
@@ -3954,7 +4168,8 @@ const server = http.createServer(async (req, res) => {
           "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
           "Pragma": "no-cache",
           "Expires": "0",
-          "Surrogate-Control": "no-store"
+          "Surrogate-Control": "no-store",
+          ...SECURITY_HEADERS
         });
         res.end(content);
       });
@@ -3979,7 +4194,8 @@ const server = http.createServer(async (req, res) => {
           : ((ext === ".js" || ext === ".css") ? "no-cache, must-revalidate" : "public, max-age=3600")),
       "Pragma": isHtmlOrVersionMeta ? "no-cache" : undefined,
       "Expires": isHtmlOrVersionMeta ? "0" : undefined,
-      "Surrogate-Control": isHtmlOrVersionMeta ? "no-store" : undefined
+      "Surrogate-Control": isHtmlOrVersionMeta ? "no-store" : undefined,
+      ...SECURITY_HEADERS
     };
 
     if (isServiceWorker) {

@@ -18,8 +18,9 @@ services:
         git config --global user.name 'mkotinet' &&
         git config --global user.email 'mkotinet@users.noreply.github.com' &&
         rm -rf /app_src &&
-        if [ -n \"$$GITHUB_TOKEN\" ]; then
-          git clone https://mkotinet:$${GITHUB_TOKEN}@github.com/mkotinet/Spelling.git /app_src
+        if [ -n "$$GITHUB_TOKEN" ]; then
+          git clone https://mkotinet:$${GITHUB_TOKEN}@github.com/mkotinet/Spelling.git /app_src &&
+          git -C /app_src remote set-url origin https://github.com/mkotinet/Spelling.git
         else
           git clone https://github.com/mkotinet/Spelling.git /app_src
         fi &&

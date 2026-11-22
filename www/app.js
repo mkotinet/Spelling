@@ -40,8 +40,20 @@ if (typeof window !== 'undefined' && window.fetch) {
     return originalFetch(resource, init);
   };
 }
+// HTML Escaping Utility (XSS Defense for all user-generated innerHTML sinks)
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 if (typeof window !== 'undefined') {
   window.getApiUrl = getApiUrl;
+  window.escapeHtml = escapeHtml;
 }
 
 // ============================================================
@@ -1574,9 +1586,10 @@ class HaruMatchumApp {
 
     // App Version & Auto-update State (Mobile auto-refresh on stale version)
     const metaVer = (typeof document !== 'undefined' && document.querySelector)
-      ? document.querySelector('meta[name="app-version"]')?.getAttribute('content')
+      ? document.querySelector('meta[name="app-version"]')?.getAttribute?.('content')
       : null;
-    this.APP_VERSION = metaVer || '3.7.4';
+    this.APP_VERSION = metaVer || '3.7.5';
+    this._loadingScripts = {};
     this.isCheckingVersion = false;
     this.lastVersionCheckTime = 0;
     this.swRegistration = null;
@@ -1873,18 +1886,20 @@ class HaruMatchumApp {
     document.getElementById('btnCloseDictModal').addEventListener('click', () => this.closeDictModal());
     document.getElementById('btnDoDictSearch').addEventListener('click', () => this.executeDictSearch());
     document.getElementById('inputDictSearch').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') this.executeDictSearch();
+      if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        this.executeDictSearch();
+      }
     });
 
-    // Cloud Auth modal & Git Sync
+    // Cloud Auth modal
     document.getElementById('btnOpenAuthModal').addEventListener('click', () => this.openAuthModal());
     document.getElementById('btnCloseAuthModal').addEventListener('click', () => this.closeAuthModal());
     document.getElementById('tabAuthLogin').addEventListener('click', () => this.setAuthMode('login'));
     document.getElementById('tabAuthRegister').addEventListener('click', () => this.setAuthMode('register'));
     document.getElementById('btnSubmitAuth').addEventListener('click', () => this.submitAuth());
     document.getElementById('btnLogout').addEventListener('click', () => this.logout());
-    const btnGitSync = document.getElementById('btnGitSync');
-    if (btnGitSync) btnGitSync.addEventListener('click', () => this.syncGitRepo());
 
     // Page Reload (Cache-busting reload)
     const btnReloadPage = document.getElementById('btnReloadPage');
@@ -2309,7 +2324,7 @@ class HaruMatchumApp {
       this.updateMascotMood('happy', `새로운 하루가 시작되었어! 🌸 오늘의 <strong>${this.quizSubject === 'hanja' ? '한자' : '맞춤법'} 5문제</strong> 풀고 출석해볼까? ✨`);
 
       // 3. Resync leaderboard & cloud auth
-      this.fetchLeaderboard('daily');
+      this.renderLeaderboard('daily');
       if (this.cloudToken) {
         this.checkCloudAuth();
       }
@@ -2334,7 +2349,7 @@ class HaruMatchumApp {
     }, 3500);
   }
 
-  switchView(viewName) {
+  switchView(viewName, skipAutoRender = false) {
     if (!viewName || typeof viewName !== 'string') return;
     if (typeof englishVoice !== 'undefined') {
       englishVoice.stop();
@@ -2363,10 +2378,10 @@ class HaruMatchumApp {
       this.viewResult.classList.add('active');
     } else if (viewName === 'leaderboard') {
       this.viewLeaderboard.classList.add('active');
-      this.renderLeaderboard('daily');
+      if (!skipAutoRender) this.renderLeaderboard('daily');
     } else if (viewName === 'badges') {
       this.viewBadges.classList.add('active');
-      this.renderBadges();
+      if (!skipAutoRender) this.renderBadges();
     } else if (viewName === 'battle') {
       if (this.viewBattle) this.viewBattle.classList.add('active');
     }
@@ -2441,36 +2456,50 @@ class HaruMatchumApp {
   }
 
   async loadSubjectBank(subject) {
+    const ver = encodeURIComponent(this.APP_VERSION || '3.7.5');
     if (subject === 'spelling') return true;
     if (subject === 'idiom') {
       if (typeof IDIOM_QUESTION_BANK !== 'undefined') return true;
-      return this._injectScript('idiom_questions.js?v=2.5.0');
+      return this._injectScript(`idiom_questions.js?v=${ver}`);
     }
     if (subject === 'hanja') {
       if (typeof HANJA_QUESTION_BANK !== 'undefined') return true;
-      return this._injectScript('hanja_questions.js?v=2.5.0');
+      return this._injectScript(`hanja_questions.js?v=${ver}`);
     }
     if (subject === 'english') {
       if (typeof ENGLISH_QUESTION_BANK !== 'undefined') return true;
-      return this._injectScript('english_questions.js?v=2.5.0');
+      return this._injectScript(`english_questions.js?v=${ver}`);
     }
     return true;
   }
 
   _injectScript(src) {
-    return new Promise((resolve) => {
+    if (!this._loadingScripts) this._loadingScripts = {};
+    if (this._loadingScripts[src]) return this._loadingScripts[src];
+    const p = new Promise((resolve) => {
       if (typeof document === 'undefined' || !document.head) return resolve(false);
       const existing = document.querySelector(`script[src="${src}"]`);
-      if (existing) return resolve(true);
-      const s = document.createElement('script');
-      s.src = src;
-      s.onload = () => resolve(true);
-      s.onerror = (e) => {
+      if (existing && existing.dataset.loaded === '1') return resolve(true);
+      const s = existing || document.createElement('script');
+      if (!existing) {
+        s.src = src;
+        s.async = true;
+      }
+      const onLoad = () => {
+        s.dataset.loaded = '1';
+        resolve(true);
+      };
+      const onErr = (e) => {
         console.warn('Failed to load bank script dynamically:', src, e);
+        delete this._loadingScripts[src];
         resolve(false);
       };
-      document.head.appendChild(s);
+      s.addEventListener('load', onLoad, { once: true });
+      s.addEventListener('error', onErr, { once: true });
+      if (!existing) document.head.appendChild(s);
     });
+    this._loadingScripts[src] = p;
+    return p;
   }
 
   getActiveBank() {
@@ -2503,14 +2532,15 @@ class HaruMatchumApp {
     // v3.5.3: Ensure mascot greeting bubble dynamically reflects authenticated user name
     if (this.mascotBubble && u && u.name) {
       const subject = this.quizSubject || 'spelling';
+      const safeName = escapeHtml(u.name);
       if (subject === 'idiom') {
-        this.updateMascotMood('happy', `안녕, <strong>${u.name}</strong>야! 오늘은 지혜가 샘솟는 속담·관용구 퀴즈 도전해볼까? 🍯✨`);
+        this.updateMascotMood('happy', `안녕, <strong>${safeName}</strong>야! 오늘은 지혜가 샘솟는 속담·관용구 퀴즈 도전해볼까? 🍯✨`);
       } else if (subject === 'hanja') {
-        this.updateMascotMood('happy', `안녕, <strong>${u.name}</strong>야! 오늘은 지혜가 담긴 한자·고사성어 퀴즈에 도전해볼까? 📜✨`);
+        this.updateMascotMood('happy', `안녕, <strong>${safeName}</strong>야! 오늘은 지혜가 담긴 한자·고사성어 퀴즈에 도전해볼까? 📜✨`);
       } else if (subject === 'english') {
-        this.updateMascotMood('happy', `Hi, <strong>${u.name}</strong>! 오늘도 반짝이는 영단어 스펠링 퀴즈 도전해볼까? 🔤✨`);
+        this.updateMascotMood('happy', `Hi, <strong>${safeName}</strong>! 오늘도 반짝이는 영단어 스펠링 퀴즈 도전해볼까? 🔤✨`);
       } else {
-        this.updateMascotMood('happy', `안녕, <strong>${u.name}</strong>야! 오늘도 반짝이는 맞춤법 퀴즈 도전해볼까? ✨`);
+        this.updateMascotMood('happy', `안녕, <strong>${safeName}</strong>야! 오늘도 반짝이는 맞춤법 퀴즈 도전해볼까? ✨`);
       }
     }
 
@@ -2549,7 +2579,10 @@ class HaruMatchumApp {
   // ============================================================
   // Quiz Flow & Consecutive Round Progression
   // ============================================================
-  startQuiz(mode, round = 1) {
+  async startQuiz(mode, round = 1) {
+    if (this.quizSubject && this.quizSubject !== 'spelling') {
+      await this.loadSubjectBank(this.quizSubject);
+    }
     this.currentMode = mode;
     this.currentRound = round;
     this.roundCorrectCount = 0;
@@ -2588,7 +2621,10 @@ class HaruMatchumApp {
     this.saveActiveQuizSession();
   }
 
-  startLevelDailyQuiz(level, round = 1) {
+  async startLevelDailyQuiz(level, round = 1) {
+    if (this.quizSubject && this.quizSubject !== 'spelling') {
+      await this.loadSubjectBank(this.quizSubject);
+    }
     this.selectedLevel = level;
     this.currentMode = 'level_daily';
     this.currentRound = round;
@@ -5070,8 +5106,8 @@ class HaruMatchumApp {
       chip.innerHTML = `
         <span class="recipient-chip-check">${isSelected ? '✓' : ''}</span>
         <div class="recipient-chip-avatar">${miniAvatarHtml}</div>
-        <span class="recipient-chip-name">${user.name}</span>
-        <span class="recipient-chip-grade">${user.grade || '친구'}</span>
+        <span class="recipient-chip-name">${escapeHtml(user.name)}</span>
+        <span class="recipient-chip-grade">${escapeHtml(user.grade || '친구')}</span>
       `;
 
       chip.onclick = () => this.toggleRecipientSelection(user);
@@ -5446,14 +5482,14 @@ class HaruMatchumApp {
       if (isBattle) {
         contentEl.innerHTML = `
           <div style="font-weight: 800; font-size: 0.98rem; color: #9d174d; margin-bottom: 6px;">
-            ${msg.content || '실시간 퀴즈대결에 도전했습니다!'}
+            ${escapeHtml(msg.content || '실시간 퀴즈대결에 도전했습니다!')}
           </div>
           <div style="display: flex; gap: 6px; justify-content: center; flex-wrap: wrap;">
             <span style="background: #fdf2f8; border: 1px solid #fbcfe8; color: #db2777; font-size: 0.75rem; font-weight: 700; padding: 3px 8px; border-radius: 10px;">
-              📚 ${msg.battleSubject || '우리말 맞춤법'}
+              📚 ${escapeHtml(msg.battleSubject || '우리말 맞춤법')}
             </span>
             <span style="background: #eff6ff; border: 1px solid #bfdbfe; color: #2563eb; font-size: 0.75rem; font-weight: 700; padding: 3px 8px; border-radius: 10px;">
-              ⚡ ${msg.battleQuestionCount || 5}문제
+              ⚡ ${Number(msg.battleQuestionCount) || 5}문제
             </span>
           </div>
         `;
@@ -5724,10 +5760,10 @@ class HaruMatchumApp {
         <div class="inbox-card-avatar" style="width: 42px; height: 42px;">${avatarHtml}</div>
         <div class="inbox-card-meta">
           <div class="inbox-card-header">
-            <span class="inbox-card-name">${isReceived ? (isBattle ? `⚔️ 대결 신청: ${m.fromName}` : `💌 보낸이: ${m.fromName}`) : `📤 받는이: ${m.toName}`}</span>
-            <span class="inbox-card-time">${m.kstTime || ''}</span>
+            <span class="inbox-card-name">${isReceived ? (isBattle ? `⚔️ 대결 신청: ${escapeHtml(m.fromName)}` : `💌 보낸이: ${escapeHtml(m.fromName)}`) : `📤 받는이: ${escapeHtml(m.toName)}`}</span>
+            <span class="inbox-card-time">${escapeHtml(m.kstTime || '')}</span>
           </div>
-          <div class="inbox-card-body">${m.content}</div>
+          <div class="inbox-card-body">${escapeHtml(m.content)}</div>
           ${photoSnippet}
           ${actionBtnHtml}
         </div>
@@ -6296,6 +6332,7 @@ class HaruMatchumApp {
       this.chatInputText.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
+          if (e.isComposing || e.keyCode === 229) return;
           this.submitChatMessage();
         }
       });
@@ -6461,7 +6498,7 @@ class HaruMatchumApp {
         }
 
         const lastMsgText = room.lastMessage 
-          ? `${(isSquare || isCustomGroup) ? `<strong>${room.lastMessage.fromName}:</strong> ` : ''}${room.lastMessage.content}` 
+          ? `${(isSquare || isCustomGroup) ? `<strong>${escapeHtml(room.lastMessage.fromName)}:</strong> ` : ''}${escapeHtml(room.lastMessage.content)}` 
           : (isSquare ? '모든 친구들과 자유롭게 실시간으로 대화해보세요!' : (isCustomGroup ? '그룹 친구들과 함께 실시간으로 대화해보세요!' : '첫 메시지를 보내보세요!'));
 
         const timeText = room.lastMessage && room.lastMessage.kstTime
@@ -6710,7 +6747,7 @@ class HaruMatchumApp {
       if (msg.type === 'system') {
         const sysRow = document.createElement('div');
         sysRow.className = 'chat-system-msg-row';
-        sysRow.innerHTML = `<span class="chat-system-chip">${msg.content}</span>`;
+        sysRow.innerHTML = `<span class="chat-system-chip">${escapeHtml(msg.content)}</span>`;
         this.chatMessagesScrollArea.appendChild(sysRow);
         return;
       }
@@ -6741,8 +6778,8 @@ class HaruMatchumApp {
                 <span class="chat-gift-card-tag">${msg.gift.type === 'item' ? '🎮 퀴즈 필수 아이템' : '🍰 달콤 감성 선물'}</span>
               </div>
             </div>
-            <p class="chat-gift-card-msg">${msg.content || '마음을 담은 선물이 도착했습니다!'}</p>
-            <button type="button" class="btn-claim-gift-action" onclick="window.haruApp.claimGift('${msg.id}')">
+            <p class="chat-gift-card-msg">${escapeHtml(msg.content || '마음을 담은 선물이 도착했습니다!')}</p>
+            <button type="button" class="btn-claim-gift-action" onclick="window.haruApp.claimGift('${escapeHtml(msg.id)}')">
               🎁 선물 수령 완료 (인벤토리 확인)
             </button>
           </div>
@@ -6751,8 +6788,8 @@ class HaruMatchumApp {
         bodyHtml = `
           <div class="chat-battle-bubble">
             <div class="chat-battle-title">⚔️ 퀴즈대결 초대장 도착!</div>
-            <p class="chat-battle-desc">${msg.content || '실시간 퀴즈 대결에 초대되었습니다!'}</p>
-            <button type="button" class="btn-chat-enter-battle" onclick="window.haruApp.enterBattleRoom('${msg.battleRoomId}')">
+            <p class="chat-battle-desc">${escapeHtml(msg.content || '실시간 퀴즈 대결에 초대되었습니다!')}</p>
+            <button type="button" class="btn-chat-enter-battle" onclick="window.haruApp.enterBattleRoom('${escapeHtml(msg.battleRoomId)}')">
               🔥 대결방 바로 입장하기
             </button>
           </div>
@@ -6782,9 +6819,9 @@ class HaruMatchumApp {
         }
       } else if (msg.photoUrl && !msg.photoExpired) {
         bodyHtml = `
-          <div class="chat-photo-bubble" onclick="window.haruApp.openPhotoLightbox('${msg.photoUrl}')">
-            <img src="${msg.photoUrl}" alt="사진" class="chat-photo-img" loading="eager">
-            ${msg.content ? `<div class="chat-text-bubble" style="margin-top: 6px;">${msg.content}</div>` : ''}
+          <div class="chat-photo-bubble" onclick="window.haruApp.openPhotoLightbox('${escapeHtml(msg.photoUrl)}')">
+            <img src="${escapeHtml(msg.photoUrl)}" alt="사진" class="chat-photo-img" loading="eager">
+            ${msg.content ? `<div class="chat-text-bubble" style="margin-top: 6px;">${escapeHtml(msg.content)}</div>` : ''}
           </div>
         `;
       } else if (msg.photoExpired) {
@@ -6794,7 +6831,7 @@ class HaruMatchumApp {
           </div>
         `;
       } else {
-        bodyHtml = `<div class="chat-text-bubble">${msg.content || ''}</div>`;
+        bodyHtml = `<div class="chat-text-bubble">${escapeHtml(msg.content || '')}</div>`;
       }
 
       // Time tag
@@ -6807,10 +6844,10 @@ class HaruMatchumApp {
       row.innerHTML = `
         ${avatarCol}
         <div class="chat-bubble-content-col">
-          ${(!isMe && isMultiRoom) ? `<span class="chat-sender-name">${msg.fromName || msg.fromUsername}</span>` : ''}
+          ${(!isMe && isMultiRoom) ? `<span class="chat-sender-name">${escapeHtml(msg.fromName || msg.fromUsername)}</span>` : ''}
           <div class="chat-bubble-body-row">
             ${bodyHtml}
-            <span class="chat-time-tag">${timeStr}</span>
+            <span class="chat-time-tag">${escapeHtml(timeStr)}</span>
           </div>
         </div>
       `;
@@ -7342,7 +7379,8 @@ class HaruMatchumApp {
         // Update local points
         if (typeof data.remainingPoints === 'number' && this.data.currentUser) {
           this.data.currentUser.totalPoints = data.remainingPoints;
-          this.updateUserStatsDisplay();
+          DataManager.save(this.data);
+          this.renderUserProfile();
         }
 
         try {
@@ -7542,14 +7580,14 @@ class HaruMatchumApp {
     }
 
     // Render in reverse chronological order (newest first)
-    const reversed = [...gifts].reverse();
+    const reversed = typeof gifts.toReversed === 'function' ? gifts.toReversed() : [...gifts].reverse();
     container.innerHTML = reversed.map(gift => `
       <div class="inv-gift-card">
-        <div class="inv-gift-icon">${gift.icon || '🎁'}</div>
-        <div class="inv-gift-title">${gift.name || '특별한 선물'}</div>
-        <div class="inv-gift-from">보낸 사람: ${gift.fromName || gift.fromUsername || '친구'}</div>
-        <div class="inv-gift-date">수령일: ${gift.kstDate || '최근'}</div>
-        ${gift.bonusPoints ? `<div class="inv-gift-bonus">+${gift.bonusPoints}P 보너스 획득</div>` : ''}
+        <div class="inv-gift-icon">${escapeHtml(gift.icon || '🎁')}</div>
+        <div class="inv-gift-title">${escapeHtml(gift.name || '특별한 선물')}</div>
+        <div class="inv-gift-from">보낸 사람: ${escapeHtml(gift.fromName || gift.fromUsername || '친구')}</div>
+        <div class="inv-gift-date">수령일: ${escapeHtml(gift.kstDate || '최근')}</div>
+        ${gift.bonusPoints ? `<div class="inv-gift-bonus">+${Number(gift.bonusPoints)}P 보너스 획득</div>` : ''}
       </div>
     `).join('');
   }
@@ -7700,11 +7738,11 @@ class HaruMatchumApp {
           <div class="invite-friend-left">
             <div class="invite-friend-avatar">${avatarHtml}</div>
             <div class="invite-friend-info">
-              <span class="invite-friend-name">${user.name || user.username} ${isAlreadyMember ? '<span style="font-size: 0.72rem; color: #64748b; font-weight: 600;">(참여 중)</span>' : ''}</span>
-              <span class="invite-friend-meta">${user.grade || '일반'} · ${user.totalPoints || 0}P</span>
+              <span class="invite-friend-name">${escapeHtml(user.name || user.username)} ${isAlreadyMember ? '<span style="font-size: 0.72rem; color: #64748b; font-weight: 600;">(참여 중)</span>' : ''}</span>
+              <span class="invite-friend-meta">${escapeHtml(user.grade || '일반')} · ${Number(user.totalPoints) || 0}P</span>
             </div>
           </div>
-          <input type="checkbox" class="invite-checkbox" data-username="${user.username}" ${isAlreadyMember ? 'checked disabled' : ''}>
+          <input type="checkbox" class="invite-checkbox" data-username="${escapeHtml(user.username)}" ${isAlreadyMember ? 'checked disabled' : ''}>
         `;
 
         if (!isAlreadyMember) {
@@ -7852,13 +7890,31 @@ class HaruMatchumApp {
   openWhatsNewModal() {
     if (!this.modalWhatsNew) return;
 
-    const currentVer = (this.versionMeta && this.versionMeta.version) || this.APP_VERSION || '3.2.0';
+    const currentVer = (this.versionMeta && this.versionMeta.version) || this.APP_VERSION || '3.7.5';
     const badge = document.getElementById('whatsNewVersionBadge');
     if (badge) badge.textContent = `v${currentVer}`;
+
+    const headlineEl = document.getElementById('whatsNewHeadline');
+    if (headlineEl && this.versionMeta && this.versionMeta.name) {
+      headlineEl.textContent = this.versionMeta.name;
+    }
 
     const releaseDesc = document.getElementById('whatsNewReleaseDesc');
     if (releaseDesc && this.versionMeta && this.versionMeta.releaseNotes) {
       releaseDesc.textContent = this.versionMeta.releaseNotes;
+    }
+
+    const featureList = document.getElementById('whatsNewFeatureList');
+    if (featureList && this.versionMeta && Array.isArray(this.versionMeta.features) && this.versionMeta.features.length > 0) {
+      featureList.innerHTML = this.versionMeta.features.map(f => `
+        <div class="update-feature-card">
+          <div class="update-card-icon">${escapeHtml(f.icon || '✨')}</div>
+          <div class="update-card-content">
+            <div class="update-card-title">${escapeHtml(f.title || '')}</div>
+            <div class="update-card-desc">${escapeHtml(f.desc || '')}</div>
+          </div>
+        </div>
+      `).join('');
     }
 
     this.modalWhatsNew.classList.add('active');
@@ -8311,20 +8367,21 @@ class HaruMatchumApp {
         scoreDisplay = `${tPoints} <span>P</span>`;
       }
 
+      const safeRankName = escapeHtml(user.name);
       const item = document.createElement('div');
       item.className = `rank-item ${rankClass} ${user.isMe ? 'is-me' : ''}`;
       item.innerHTML = `
         <div class="rank-badge">${rankBadgeIcon}</div>
-        <div class="rank-avatar" title="${user.name}님의 아바타 크게 보기" aria-label="${user.name} 아바타 보기">${renderCompositeAvatar(user.avatar || '🌸', user.avatarAccessories || {}, 36)}</div>
-        <div class="rank-info" title="${user.name}님의 프로필 크게 보기">
+        <div class="rank-avatar" title="${safeRankName}님의 아바타 크게 보기" aria-label="${safeRankName} 아바타 보기">${renderCompositeAvatar(user.avatar || '🌸', user.avatarAccessories || {}, 36)}</div>
+        <div class="rank-info" title="${safeRankName}님의 프로필 크게 보기">
           <div class="rank-name-row">
-            <span class="rank-name">${user.name}</span>
+            <span class="rank-name">${safeRankName}</span>
             ${user.isMe ? '<span class="rank-tag-me">나</span>' : ''}
             ${roundTag}
           </div>
-          <div class="rank-sub">${user.grade || '일반'} · 🔥 ${user.streak || 1}일 연속</div>
+          <div class="rank-sub">${escapeHtml(user.grade || '일반')} · 🔥 ${Number(user.streak) || 1}일 연속</div>
         </div>
-        ${!user.isMe ? `<button type="button" class="rank-msg-btn" title="${user.name}님에게 응원 메시지 보내기" aria-label="${user.name}님에게 응원 메시지 보내기">💌</button>` : ''}
+        ${!user.isMe ? `<button type="button" class="rank-msg-btn" title="${safeRankName}님에게 응원 메시지 보내기" aria-label="${safeRankName}님에게 응원 메시지 보내기">💌</button>` : ''}
         <div class="rank-score">
           ${scoreDisplay}
         </div>
@@ -8991,28 +9048,6 @@ class HaruMatchumApp {
     alert('로그아웃되었습니다. 로컬 게스트 모드로 전환됩니다.');
   }
 
-  async syncGitRepo() {
-    const btn = document.getElementById('btnGitSync');
-    btn.disabled = true;
-    btn.textContent = '⏳';
-
-    try {
-      const res = await fetch('/api/git/sync', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        sfx.combo();
-        alert('시놀로지와 깃허브 간 자동 양방향 동기화가 성공적으로 완료되었습니다! ☁️✨');
-      } else {
-        alert('동기화 결과: ' + (data.message || '완료'));
-      }
-    } catch (e) {
-      alert('GitHub 동기화 요청을 전송했습니다. (정적 모드에서는 깃허브 액션/서버 환경이 필요합니다)');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '☁️';
-    }
-  }
-
   isServerVersionNewer(serverVer, clientVer) {
     if (!serverVer || !clientVer) return false;
     const sClean = String(serverVer).replace(/^v/i, '').trim();
@@ -9152,10 +9187,10 @@ class HaruMatchumApp {
       return `
         <div class="battle-user-card ${isMe ? 'is-me' : ''}">
           <div class="battle-user-avatar-wrap">
-            <span class="battle-user-avatar">${user.avatar || '🌸'}</span>
-            <span class="battle-status-dot ${statusClass}" title="${statusText}"></span>
+            <span class="battle-user-avatar">${escapeHtml(user.avatar || '🌸')}</span>
+            <span class="battle-status-dot ${statusClass}" title="${escapeHtml(statusText)}"></span>
           </div>
-          <span class="battle-user-name">${user.name || user.username}</span>
+          <span class="battle-user-name">${escapeHtml(user.name || user.username)}</span>
           <span class="battle-user-rp">${isAI ? '⭐ 봇 튜터' : `🏆 ${rp} RP`}</span>
           ${actionHtml}
         </div>
@@ -10972,7 +11007,7 @@ class HaruMatchumApp {
 
   // 18. 배틀 전용 랭킹 집계 렌더링
   async renderBattleRankings() {
-    this.switchView('ranking');
+    this.switchView('leaderboard', true);
 
     // 과목 버튼 활성화 상태 갱신
     const modeBtns = document.querySelectorAll('.mode-switch-btn');
@@ -10980,9 +11015,9 @@ class HaruMatchumApp {
     const btnBattleRank = document.getElementById('rankSubjectBattle');
     if (btnBattleRank) btnBattleRank.classList.add('active');
 
-    const rankingList = document.getElementById('rankingList');
+    const rankingList = document.getElementById('leaderboardList');
     if (rankingList) {
-      rankingList.innerHTML = '<div style="text-align:center; padding: 32px 16px; color:#94a3b8;"><p style="font-size:1.8rem; margin:0 0 8px;">⚔️</p>배틀 아레나 실시간 랭킹을 집계하는 중...</div>';
+      rankingList.innerHTML = '<div style="text-align:center; padding: 32px 16px; color:#64748b;"><p style="font-size:1.8rem; margin:0 0 8px;">⚔️</p>배틀 아레나 실시간 랭킹을 집계하는 중...</div>';
     }
 
     try {
@@ -11004,29 +11039,30 @@ class HaruMatchumApp {
       };
 
       if (!data.rankings || data.rankings.length === 0) {
-        rankingList.innerHTML = '<div style="text-align:center; padding:32px; color:#94a3b8;">아직 대결 전적이 없습니다. 첫 대결을 시작해보세요!</div>';
+        rankingList.innerHTML = '<div style="text-align:center; padding:32px; color:#64748b;">아직 대결 전적이 없습니다. 첫 대결을 시작해보세요!</div>';
         return;
       }
 
       rankingList.innerHTML = data.rankings.map(item => {
         const isMe = item.username === myUsername;
-        const medal = medals[item.rank - 1] || `<span style="font-weight:700; color:#64748b;">${item.rank}</span>`;
+        const medal = medals[item.rank - 1] || `<span style="font-weight:700; color:#64748b;">${Number(item.rank)}</span>`;
         return `
-          <div class="ranking-item ${isMe ? 'is-me' : ''}" style="display:flex; align-items:center; padding:12px 16px; border-bottom:1px solid rgba(255,255,255,0.06); gap:12px;">
+          <div class="rank-item ${isMe ? 'is-me' : ''}" style="display:flex; align-items:center; padding:12px 16px; border-bottom:1px solid rgba(148,163,184,0.2); gap:12px;">
             <div style="font-size:1.2rem; min-width:32px; text-align:center;">${medal}</div>
-            <div style="font-size:1.4rem;">${item.avatar || '🌸'}</div>
+            <div style="font-size:1.4rem;">${escapeHtml(item.avatar || '🌸')}</div>
             <div style="flex:1;">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <span style="font-weight:800; font-size:0.95rem; color:#f8fafc;">${item.nickname}</span>
-                <span class="tier-badge tier-${item.tier}" style="font-size:0.7rem; padding:2px 6px; border-radius:6px; font-weight:700;">${tierNames[item.tier] || item.tier}</span>
-                ${item.streak > 1 ? `<span style="font-size:0.7rem; background:#ef4444; color:white; padding:1px 5px; border-radius:6px; font-weight:800;">🔥 ${item.streak}연승</span>` : ''}
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-weight:800; font-size:0.95rem; color:var(--text-dark, #1e293b);">${escapeHtml(item.nickname || item.username)}</span>
+                ${isMe ? '<span class="rank-tag-me">나</span>' : ''}
+                <span class="tier-badge tier-${escapeHtml(item.tier)}" style="font-size:0.7rem; padding:2px 6px; border-radius:6px; font-weight:700;">${tierNames[item.tier] || escapeHtml(item.tier)}</span>
+                ${item.streak > 1 ? `<span style="font-size:0.7rem; background:#ef4444; color:white; padding:1px 5px; border-radius:6px; font-weight:800;">🔥 ${Number(item.streak)}연승</span>` : ''}
               </div>
-              <div style="font-size:0.78rem; color:#94a3b8; margin-top:2px;">
-                ${item.wins}승 ${item.losses}패 (승률 ${item.winRate}%)
+              <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">
+                ${Number(item.wins) || 0}승 ${Number(item.losses) || 0}패 (승률 ${Number(item.winRate) || 0}%)
               </div>
             </div>
             <div style="text-align:right;">
-              <div style="font-weight:900; font-size:1.05rem; color:#f59e0b;">${item.rp} RP</div>
+              <div style="font-weight:900; font-size:1.05rem; color:#d97706;">${Number(item.rp) || 0} RP</div>
             </div>
           </div>
         `;
@@ -11062,7 +11098,7 @@ class HaruMatchumApp {
     setTimeout(() => {
       try {
         const url = new URL(window.location.origin + window.location.pathname);
-        url.searchParams.set('_v', this.APP_VERSION || '3.7.4');
+        url.searchParams.set('_v', this.APP_VERSION || '3.7.5');
         url.searchParams.set('_t', Date.now());
         window.location.replace(url.toString());
       } catch (e) {

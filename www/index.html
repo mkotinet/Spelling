@@ -2,10 +2,10 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>하루맞춤 ✨ 매일매일 반짝이는 국어 맞춤법 챌린지</title>
   <meta name="description" content="국립국어원 표준국어대사전 기반 재미있는 데일리 맞춤법 퀴즈와 랭킹 시스템! 초중고 맞춤법 완벽 마스터">
-  <meta name="app-version" content="3.7.4">
+  <meta name="app-version" content="3.7.5">
   <meta name="theme-color" content="#ec4899">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -17,7 +17,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <link rel="stylesheet" href="style.css?v=3.7.4">
+  <link rel="stylesheet" href="style.css?v=3.7.5">
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
 </head>
@@ -214,7 +214,7 @@
         <button id="btnQuickReload" class="quick-reload-btn" type="button" title="브라우저 캐시를 지우고 최신 앱 화면으로 새로고침합니다" style="flex: 1; min-width: 220px;">
           <span class="reload-spin-icon">🔄</span>
           <span>최신 버전으로 화면 새로고침</span>
-          <span id="quickReloadVersionBadge" class="version-badge">v3.7.4</span>
+          <span id="quickReloadVersionBadge" class="version-badge">v3.7.5</span>
         </button>
         <button id="btnOpenWhatsNew" class="whats-new-pill-btn" type="button" title="v3.5 업데이트 소식 다시 보기">
           <span>📢</span>
@@ -1722,27 +1722,27 @@
        MODAL 11: WHAT'S NEW & UPDATE ANNOUNCEMENT
        ============================================================ -->
   <div id="modalWhatsNew" class="modal-overlay">
-    <div class="modal-box" style="max-width: 480px; max-height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-box" style="max-width: 480px; max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column;">
       <div class="modal-header">
-        <h3 class="modal-title">🎉 하루맞춤 <span id="whatsNewVersionBadge" class="version-badge" style="font-size: 0.78rem; vertical-align: middle;">v3.2.0</span> 업데이트 소식</h3>
+        <h3 class="modal-title">🎉 하루맞춤 <span id="whatsNewVersionBadge" class="version-badge" style="font-size: 0.78rem; vertical-align: middle;">v3.7.5</span> 업데이트 소식</h3>
         <button id="btnCloseWhatsNew" class="btn-close-modal" type="button" aria-label="닫기">✕</button>
       </div>
 
       <div class="whats-new-body">
         <div style="text-align: center; margin-bottom: 16px;">
-          <div style="font-size: 2.2rem; margin-bottom: 4px;">📲🔔💌✨🎶</div>
-          <div style="font-weight: 800; font-size: 1.08rem; color: var(--text-dark);">
-            홈 바로가기(PWA) 설치 & 실시간 푸시 알림/소리 엔진 탑재!
+          <div style="font-size: 2.2rem; margin-bottom: 4px;">🛡️⚡⚔️✨</div>
+          <div id="whatsNewHeadline" style="font-weight: 800; font-size: 1.08rem; color: var(--text-dark);">
+            보안·성능·안정성 전면 고도화 업데이트!
           </div>
           <div id="whatsNewReleaseSummaryBox" style="margin-top: 8px; padding: 8px 12px; background: #fff5f8; border-radius: 12px; border: 1px dashed var(--primary-soft-pink);">
             <div style="font-size: 0.75rem; font-weight: 700; color: var(--primary-pink); margin-bottom: 2px;">📌 이번 버전 릴리스 노트</div>
             <p id="whatsNewReleaseDesc" style="font-size: 0.8rem; color: #475569; line-height: 1.4; margin: 0;">
-              아이폰 & 안드로이드 PWA 홈 바로가기(A2HS) 설치 지원, 서비스 워커 & Web Push VAPID 백그라운드 실시간 알림창 및 사운드 알림 엔진 탑재
+              정적 파일 보안 차단, 배틀랭킹/선물/자정전환 크래시 해소, 한글 IME 입력 개선 및 19.8MB 문제은행 지연 로딩 최적화
             </p>
           </div>
         </div>
 
-        <div class="update-card-list">
+        <div id="whatsNewFeatureList" class="update-card-list">
           <!-- Card 1: PWA 홈 바로가기 -->
           <div class="update-feature-card">
             <div class="update-card-icon">📲</div>
@@ -2120,12 +2120,9 @@
     </div>
   </div>
 
-  <!-- Scripts -->
-  <script src="questions.js?v=3.7.4"></script>
-  <script src="idiom_questions.js?v=3.7.4"></script>
-  <script src="hanja_questions.js?v=3.7.4"></script>
-  <script src="english_questions.js?v=3.7.4"></script>
-  <script src="stickers.js?v=3.7.4"></script>
-  <script src="app.js?v=3.7.4"></script>
+  <!-- Scripts (Default Spelling bank only; Idiom/Hanja/English 19.8MB loaded on-demand via loadSubjectBank) -->
+  <script src="questions.js?v=3.7.5"></script>
+  <script src="stickers.js?v=3.7.5"></script>
+  <script src="app.js?v=3.7.5"></script>
 </body>
 </html>
