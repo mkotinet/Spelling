@@ -1588,7 +1588,7 @@ class HaruMatchumApp {
     const metaVer = (typeof document !== 'undefined' && document.querySelector)
       ? document.querySelector('meta[name="app-version"]')?.getAttribute?.('content')
       : null;
-    this.APP_VERSION = metaVer || '3.7.5';
+    this.APP_VERSION = metaVer || '3.8.0';
     this._loadingScripts = {};
     this.isCheckingVersion = false;
     this.lastVersionCheckTime = 0;
@@ -1606,6 +1606,19 @@ class HaruMatchumApp {
     this.battleItemToUse = null;
     this.battleIsSubmitting = false;
 
+    // 🤖 v3.8.0 AI Daily 10-Question State (Muse 5 + Pickle 5)
+    this.aiDailyState = {
+      selectedDate: '',
+      resolvedDate: '',
+      assistant: 'all',
+      availableDates: [],
+      assistantsSummary: { muse: 0, pickle: 0 },
+      totalAccumulatedAi: 0,
+      scheduledTimeKst: '03:20',
+      questions: [],
+      loaded: false
+    };
+
     // Defensive initialization error boundaries
     try { this.initDOM(); } catch (e) { console.error('[HaruApp] initDOM failed:', e); }
     try { this.bindEvents(); } catch (e) { console.error('[HaruApp] bindEvents failed:', e); }
@@ -1621,6 +1634,7 @@ class HaruMatchumApp {
     // Initialize Service Worker & Web Push (v3.2.0)
     if (typeof window !== 'undefined') {
       setTimeout(() => this.initServiceWorkerAndPush(), 300);
+      setTimeout(() => this.loadAiDailyMeta(), 120);
     }
 
     // Auto-check What's New Popup (v2.7 update announcement)
@@ -1761,6 +1775,37 @@ class HaruMatchumApp {
 
     document.getElementById('btnStartPractice').addEventListener('click', () => this.startQuiz('practice'));
     document.getElementById('btnStartReview').addEventListener('click', () => this.startQuiz('review'));
+
+    // 🤖 v3.8.0 AI Daily 10-Question Card & Zero-Cost Muse Hint Bindings
+    document.querySelectorAll('.ai-asst-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const asst = chip.getAttribute('data-asst') || 'all';
+        this.aiDailyState.assistant = asst;
+        document.querySelectorAll('.ai-asst-chip').forEach(c => {
+          c.classList.toggle('active', c.getAttribute('data-asst') === asst);
+        });
+        this.loadAiDailyMeta(this.aiDailyState.selectedDate || this.aiDailyState.resolvedDate, asst);
+      });
+    });
+
+    const aiDateSelect = document.getElementById('aiDailyDateSelect');
+    if (aiDateSelect) {
+      aiDateSelect.addEventListener('change', (e) => {
+        const picked = e.target.value || '';
+        this.aiDailyState.selectedDate = picked;
+        this.loadAiDailyMeta(picked, this.aiDailyState.assistant);
+      });
+    }
+
+    const btnStartAiDaily = document.getElementById('btnStartAiDaily');
+    if (btnStartAiDaily) {
+      btnStartAiDaily.addEventListener('click', () => this.startAiDailyQuiz());
+    }
+
+    const btnToggleMuseHint = document.getElementById('btnToggleMuseHint');
+    if (btnToggleMuseHint) {
+      btnToggleMuseHint.addEventListener('click', () => this.toggleMuseHint());
+    }
 
     // ⚔️ v3.6.0 Battle Arena Navigation & Modal Event Bindings
     const btnNavBattle = document.getElementById('btnNavBattle');
@@ -2456,7 +2501,7 @@ class HaruMatchumApp {
   }
 
   async loadSubjectBank(subject) {
-    const ver = encodeURIComponent(this.APP_VERSION || '3.7.5');
+    const ver = encodeURIComponent(this.APP_VERSION || '3.8.0');
     if (subject === 'spelling') return true;
     if (subject === 'idiom') {
       if (typeof IDIOM_QUESTION_BANK !== 'undefined') return true;
@@ -2574,6 +2619,325 @@ class HaruMatchumApp {
       `;
       calendarContainer.appendChild(box);
     }
+  }
+
+  // ============================================================
+  // 🤖 v3.8.0 AI Daily 10-Question Engine, Zero-Cost Muse Hint & Rich Renderer
+  // ============================================================
+  normalizeRichText(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.replace(/<br\s*\/?>/gi, '\n').replace(/\r\n/g, '\n');
+  }
+
+  isSafeImageUrl(url) {
+    if (typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith('/')) return true;
+    if (/^https:\/\//i.test(trimmed)) return true;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return true;
+    return false;
+  }
+
+  appendInlineFormattedText(parentEl, text) {
+    const normalized = this.normalizeRichText(text);
+    const lines = normalized.split('\n');
+    lines.forEach((line, lineIdx) => {
+      if (lineIdx > 0) parentEl.appendChild(document.createElement('br'));
+      const tokenRegex = /(\*\*[^*]+\*\*|!\[[^\]]*\]\([^)]+\))/g;
+      let lastIdx = 0;
+      let match;
+      while ((match = tokenRegex.exec(line)) !== null) {
+        if (match.index > lastIdx) {
+          parentEl.appendChild(document.createTextNode(line.slice(lastIdx, match.index)));
+        }
+        const tok = match[0];
+        if (tok.startsWith('**') && tok.endsWith('**')) {
+          const strong = document.createElement('strong');
+          strong.textContent = tok.slice(2, -2);
+          parentEl.appendChild(strong);
+        } else if (tok.startsWith('![')) {
+          const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(tok);
+          if (imgMatch && this.isSafeImageUrl(imgMatch[2])) {
+            const img = document.createElement('img');
+            img.className = 'ai-rich-img';
+            img.alt = imgMatch[1] || '문항 참고 이미지';
+            img.loading = 'lazy';
+            img.src = imgMatch[2].trim();
+            parentEl.appendChild(img);
+          } else {
+            parentEl.appendChild(document.createTextNode(tok));
+          }
+        }
+        lastIdx = tokenRegex.lastIndex;
+      }
+      if (lastIdx < line.length) {
+        parentEl.appendChild(document.createTextNode(line.slice(lastIdx)));
+      }
+    });
+  }
+
+  parseRichBlocks(rawText) {
+    const text = this.normalizeRichText(rawText);
+    const lines = text.split('\n');
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      // Fenced code / ASCII diagram block
+      if (/^```/.test(line.trim())) {
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i].trim())) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        blocks.push({ type: 'code', text: codeLines.join('\n') });
+        continue;
+      }
+
+      // GFM pipe table
+      if (
+        line.includes('|') &&
+        i + 1 < lines.length &&
+        /^\s*\|?\s*[:\-]{2,}[\s|:\-]*$/.test(lines[i + 1])
+      ) {
+        const splitCells = (rowStr) => rowStr
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map(c => c.trim());
+        const headers = splitCells(line);
+        const rows = [];
+        i += 2;
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+          rows.push(splitCells(lines[i]));
+          i++;
+        }
+        blocks.push({ type: 'table', headers, rows });
+        continue;
+      }
+
+      // Paragraph lines
+      const paraLines = [];
+      while (
+        i < lines.length &&
+        !/^```/.test(lines[i].trim()) &&
+        !(
+          lines[i].includes('|') &&
+          i + 1 < lines.length &&
+          /^\s*\|?\s*[:\-]{2,}[\s|:\-]*$/.test(lines[i + 1])
+        )
+      ) {
+        paraLines.push(lines[i]);
+        i++;
+      }
+      const joined = paraLines.join('\n').trim();
+      if (joined) blocks.push({ type: 'paragraph', text: joined });
+    }
+    return blocks;
+  }
+
+  renderRichText(containerEl, rawText, images = []) {
+    if (!containerEl) return;
+    containerEl.textContent = '';
+    const wrapper = document.createElement('div');
+    wrapper.className = 'ai-rich-content';
+
+    const blocks = this.parseRichBlocks(rawText || '');
+    blocks.forEach(block => {
+      if (block.type === 'code') {
+        const pre = document.createElement('pre');
+        pre.className = 'ai-rich-pre';
+        pre.textContent = block.text;
+        wrapper.appendChild(pre);
+      } else if (block.type === 'table') {
+        const tableWrap = document.createElement('div');
+        tableWrap.className = 'ai-rich-table-wrap';
+        const table = document.createElement('table');
+        table.className = 'ai-rich-table';
+        const thead = document.createElement('thead');
+        const trHead = document.createElement('tr');
+        block.headers.forEach(h => {
+          const th = document.createElement('th');
+          this.appendInlineFormattedText(th, h);
+          trHead.appendChild(th);
+        });
+        thead.appendChild(trHead);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        block.rows.forEach(r => {
+          const tr = document.createElement('tr');
+          r.forEach(cell => {
+            const td = document.createElement('td');
+            this.appendInlineFormattedText(td, cell);
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        tableWrap.appendChild(table);
+        wrapper.appendChild(tableWrap);
+      } else {
+        const p = document.createElement('p');
+        p.className = 'ai-rich-p';
+        this.appendInlineFormattedText(p, block.text);
+        wrapper.appendChild(p);
+      }
+    });
+
+    if (Array.isArray(images)) {
+      images.forEach(src => {
+        if (this.isSafeImageUrl(src)) {
+          const img = document.createElement('img');
+          img.className = 'ai-rich-img';
+          img.alt = 'AI 문항 첨부 이미지';
+          img.loading = 'lazy';
+          img.src = src.trim();
+          wrapper.appendChild(img);
+        }
+      });
+    }
+
+    containerEl.appendChild(wrapper);
+  }
+
+  async loadAiDailyMeta(dateStr = '', assistant = '') {
+    try {
+      const targetDate = dateStr || this.aiDailyState.selectedDate || '';
+      const targetAsst = assistant || this.aiDailyState.assistant || 'all';
+      const qs = new URLSearchParams();
+      if (targetDate) qs.set('date', targetDate);
+      if (targetAsst) qs.set('assistant', targetAsst);
+      const res = await fetch(`/api/questions/ai-daily?${qs.toString()}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data || !data.success) return;
+
+      this.aiDailyState = {
+        selectedDate: targetDate || data.date || '',
+        resolvedDate: data.date || '',
+        assistant: targetAsst,
+        availableDates: Array.isArray(data.availableDates) ? data.availableDates : [],
+        assistantsSummary: data.assistantsSummary || { muse: 0, pickle: 0 },
+        totalAccumulatedAi: Number(data.totalAccumulatedAi || 0),
+        scheduledTimeKst: data.scheduledTimeKst || '03:20',
+        questions: Array.isArray(data.questions) ? data.questions : [],
+        loaded: true
+      };
+      this.renderAiDailyCard();
+    } catch (e) {
+      const metaLine = document.getElementById('aiDailyMetaLine');
+      if (metaLine) metaLine.textContent = 'AI 신작을 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.';
+    }
+  }
+
+  renderAiDailyCard() {
+    const st = this.aiDailyState;
+    const totalPill = document.getElementById('aiBankTotalPill');
+    const countAll = document.getElementById('aiCountAll');
+    const countMuse = document.getElementById('aiCountMuse');
+    const countPickle = document.getElementById('aiCountPickle');
+    const dateSelect = document.getElementById('aiDailyDateSelect');
+    const metaLine = document.getElementById('aiDailyMetaLine');
+    const startBtn = document.getElementById('btnStartAiDaily');
+
+    const museCnt = (st.assistantsSummary && st.assistantsSummary.muse) || 0;
+    const pickleCnt = (st.assistantsSummary && st.assistantsSummary.pickle) || 0;
+    const setTotal = museCnt + pickleCnt;
+
+    if (totalPill) totalPill.textContent = `누적 AI ${st.totalAccumulatedAi}문항`;
+    if (countAll) countAll.textContent = String(setTotal);
+    if (countMuse) countMuse.textContent = String(museCnt);
+    if (countPickle) countPickle.textContent = String(pickleCnt);
+
+    if (dateSelect) {
+      dateSelect.textContent = '';
+      if (st.availableDates.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '출제 대기 중 (매일 03:20)';
+        dateSelect.appendChild(opt);
+      } else {
+        st.availableDates.forEach(item => {
+          const opt = document.createElement('option');
+          opt.value = item.date;
+          opt.textContent = `${item.date} (${item.total}문항 · 뮤즈 ${item.muse}/피클 ${item.pickle})`;
+          if (item.date === st.resolvedDate) opt.selected = true;
+          dateSelect.appendChild(opt);
+        });
+      }
+    }
+
+    const filteredCount = st.questions.length;
+    if (metaLine) {
+      if (filteredCount > 0) {
+        const asstLabel = st.assistant === 'muse' ? '📘 뮤즈' : (st.assistant === 'pickle' ? '📙 피클' : '뮤즈·피클');
+        metaLine.textContent = `📅 ${st.resolvedDate} 출제 · ${asstLabel} ${filteredCount}문항 (맞춤법·속담·한자·영어 통합, 무료 힌트 포함)`;
+      } else {
+        metaLine.textContent = `매일 새벽 ${st.scheduledTimeKst} KST에 뮤즈(5제)·피클(5제) 신작이 자동 출제·누적됩니다.`;
+      }
+    }
+
+    if (startBtn) {
+      startBtn.disabled = filteredCount === 0;
+      startBtn.textContent = filteredCount > 0 ? `신작 ${filteredCount}제 풀기 ▶` : '출제 대기 중';
+    }
+  }
+
+  async startAiDailyQuiz() {
+    if (!this.aiDailyState.loaded || this.aiDailyState.questions.length === 0) {
+      await this.loadAiDailyMeta();
+    }
+    const questions = this.aiDailyState.questions || [];
+    if (questions.length === 0) {
+      alert('아직 출제된 AI 신작 문항이 없습니다. 매일 새벽 03:20 KST에 자동 출제됩니다!');
+      return;
+    }
+
+    this.currentMode = 'ai_daily';
+    this.currentRound = 1;
+    this.aiDailyActiveSetDate = this.aiDailyState.resolvedDate || getKSTDateString();
+    this.roundCorrectCount = 0;
+    this.currentIndex = 0;
+    this.currentScore = 0;
+    this.combo = 0;
+    this.maxCombo = 0;
+    this.selectedOption = null;
+    this.luckyBoxDroppedThisRound = false;
+    this.activeItemHeart = false;
+    this.pointMultiplier = 1;
+    this.activeItemMagnet = false;
+    this.activeItem5050Indices = [];
+    this.isHintOpen = false;
+
+    const roundBadge = document.getElementById('quizRoundBadge');
+    if (roundBadge) {
+      const asstTag = this.aiDailyState.assistant === 'muse' ? '뮤즈' : (this.aiDailyState.assistant === 'pickle' ? '피클' : 'AI 신작');
+      roundBadge.textContent = `🤖 ${asstTag} ${questions.length}제`;
+      roundBadge.style.display = 'inline-block';
+    }
+
+    // Shuffle options dynamically (Fisher-Yates) while preserving answerIndex
+    this.activeQuestions = questions.map(q => this.shuffleQuestionOptions(q));
+    this.switchView('quiz');
+    this.renderCurrentQuestion();
+    this.saveActiveQuizSession();
+  }
+
+  toggleMuseHint() {
+    const body = document.getElementById('museHintBody');
+    const btn = document.getElementById('btnToggleMuseHint');
+    const chev = document.getElementById('museHintChevron');
+    if (!body || !btn) return;
+    const isHidden = body.style.display === 'none';
+    body.style.display = isHidden ? 'block' : 'none';
+    btn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+    if (chev) chev.textContent = isHidden ? '▲' : '▼';
   }
 
   // ============================================================
@@ -2979,6 +3343,59 @@ class HaruMatchumApp {
       comboEl.style.display = 'none';
     }
 
+    // 🤖 v3.8.0 AI Question Meta Bar & Zero-Cost Muse/Pickle Inline Hint Toggle
+    const aiMetaBar = document.getElementById('aiQuestionMetaBar');
+    if (aiMetaBar) {
+      aiMetaBar.textContent = '';
+      if (q.ai_meta && (q.ai_meta.assistant === 'muse' || q.ai_meta.assistant === 'pickle')) {
+        aiMetaBar.style.display = 'flex';
+        const makePill = (cls, text) => {
+          const span = document.createElement('span');
+          span.className = `ai-q-pill ${cls}`;
+          span.textContent = text;
+          return span;
+        };
+        if (q.ai_meta.set_date) {
+          aiMetaBar.appendChild(makePill('ai-q-pill-date', `📅 ${q.ai_meta.set_date} AI 신작`));
+        }
+        const isMuse = q.ai_meta.assistant === 'muse';
+        aiMetaBar.appendChild(makePill(
+          isMuse ? 'ai-q-pill-muse' : 'ai-q-pill-pickle',
+          isMuse ? '📘 뮤즈 출제' : '📙 피클 출제'
+        ));
+        const subjLabels = { spelling: '🌸 맞춤법', idiom: '🍯 속담', hanja: '📜 한자', english: '🔤 영어' };
+        if (q.subject && subjLabels[q.subject]) {
+          aiMetaBar.appendChild(makePill('ai-q-pill-subject', subjLabels[q.subject]));
+        }
+        if (q.ai_meta.verified) {
+          aiMetaBar.appendChild(makePill('ai-q-pill-verified', '✓ 정답 검증 완료'));
+        }
+      } else {
+        aiMetaBar.style.display = 'none';
+      }
+    }
+
+    const museHintWrap = document.getElementById('museHintWrap');
+    const museHintBody = document.getElementById('museHintBody');
+    const museHintLabel = document.getElementById('museHintBtnLabel');
+    const museHintChevron = document.getElementById('museHintChevron');
+    const btnToggleMuseHint = document.getElementById('btnToggleMuseHint');
+    if (museHintWrap && museHintBody) {
+      if (q.hint && q.ai_meta && q.ai_meta.free_hint) {
+        museHintWrap.style.display = 'block';
+        museHintBody.style.display = 'none';
+        if (btnToggleMuseHint) btnToggleMuseHint.setAttribute('aria-expanded', 'false');
+        if (museHintChevron) museHintChevron.textContent = '▼';
+        const asstName = q.ai_meta.assistant_label || (q.ai_meta.assistant === 'pickle' ? '피클' : '뮤즈');
+        if (museHintLabel) museHintLabel.textContent = `${asstName}의 힌트 보기`;
+        this.renderRichText(museHintBody, q.hint);
+      } else {
+        museHintWrap.style.display = 'none';
+        museHintBody.style.display = 'none';
+        museHintBody.textContent = '';
+      }
+    }
+
     // Sentence & Blank highlighting
     const concisePrompt = this.formatConciseQuizPrompt(q.question, q);
     document.getElementById('quizPrompt').textContent = `Q${this.currentIndex + 1}. ${concisePrompt}`;
@@ -3030,6 +3447,11 @@ class HaruMatchumApp {
       return prevChar + correctJosa + nextChar;
     });
 
+    const sentenceBox = document.querySelector('.quiz-sentence-box');
+    const sentenceEl = document.getElementById('quizSentence');
+    if (q.ai_meta) {
+      sentenceHtml = escapeHtml(sentenceHtml).replace(/\n/g, '<br>');
+    }
     if (sentenceHtml.includes('[ (     ) ]') || sentenceHtml.includes('[ ( ? ) ]')) {
       sentenceHtml = sentenceHtml.replace(
         /\[\s*\(\s*\?*\s*\)\s*\]/g,
@@ -3041,7 +3463,12 @@ class HaruMatchumApp {
         `<span class="highlight">[ $1 ]</span>`
       );
     }
-    document.getElementById('quizSentence').innerHTML = sentenceHtml;
+    if (sentenceBox) {
+      sentenceBox.style.display = sentenceHtml.trim() ? '' : 'none';
+    }
+    if (sentenceEl) {
+      sentenceEl.innerHTML = sentenceHtml;
+    }
 
     // Options
     const optionsContainer = document.getElementById('quizOptions');
@@ -3049,13 +3476,14 @@ class HaruMatchumApp {
     this.selectedOption = null;
 
     q.options.forEach((optText, idx) => {
+      const safeOpt = escapeHtml(String(optText || ''));
       const btn = document.createElement('button');
       btn.className = 'option-btn';
       if (isEnglishQuiz) {
         btn.innerHTML = `
           <div class="opt-left">
-            <span>${idx + 1}. ${optText}</span>
-            <button type="button" class="opt-speech-mini-btn" title="'${optText}' 발음 듣기" data-word="${optText}">🔊</button>
+            <span>${idx + 1}. ${safeOpt}</span>
+            <button type="button" class="opt-speech-mini-btn" title="'${safeOpt}' 발음 듣기" data-word="${safeOpt}">🔊</button>
           </div>
           <span class="opt-icon">✨</span>
         `;
@@ -3067,7 +3495,7 @@ class HaruMatchumApp {
           });
         }
       } else {
-        btn.innerHTML = `<span>${idx + 1}. ${optText}</span><span class="opt-icon">✨</span>`;
+        btn.innerHTML = `<span>${idx + 1}. ${safeOpt}</span><span class="opt-icon">✨</span>`;
       }
       btn.addEventListener('click', () => this.handleOptionSelect(idx, btn));
       optionsContainer.appendChild(btn);
@@ -3173,7 +3601,12 @@ class HaruMatchumApp {
     // Show Explanation & Dictionary
     const expCard = document.getElementById('quizExplanation');
     expCard.classList.add('active');
-    document.getElementById('expText').textContent = q.explanation;
+    const expTextEl = document.getElementById('expText');
+    if (q.ai_meta || (typeof q.explanation === 'string' && (q.explanation.includes('\n') || q.explanation.includes('|') || q.explanation.includes('<br')))) {
+      this.renderRichText(expTextEl, q.explanation || '', q.images || []);
+    } else {
+      expTextEl.textContent = q.explanation;
+    }
     document.getElementById('expRule').textContent = `규정/출전: ${q.rule || q.category}`;
 
     // The exact word that fits into the sentence blank is the correct option choice (e.g. 활용형 '가리키고')
@@ -3744,6 +4177,40 @@ class HaruMatchumApp {
       } else {
         renderFailureActions();
       }
+    } else if (this.currentMode === 'ai_daily') {
+      const setDate = this.aiDailyActiveSetDate || getKSTDateString();
+      if (!Array.isArray(u.aiDailyCompletedDates)) u.aiDailyCompletedDates = [];
+      const alreadyRewarded = u.aiDailyCompletedDates.includes(setDate);
+      const totalQ = (this.activeQuestions && this.activeQuestions.length) || 10;
+      const earnedPoints = alreadyRewarded ? 0 : Math.max(30, this.roundCorrectCount * 15);
+
+      if (!alreadyRewarded) {
+        u.aiDailyCompletedDates.push(setDate);
+        u.totalPoints = (u.totalPoints || 0) + earnedPoints;
+        u.todayScore = (u.todayScore || 0) + this.currentScore;
+        DataManager.save(this.data);
+        this.syncToCloud('AI_DAILY_CLEAR', {
+          mode: 'ai_daily',
+          setDate,
+          correct: this.roundCorrectCount,
+          total: totalQ,
+          score: this.currentScore,
+          pointsEarned: earnedPoints
+        });
+        this.renderUserProfile();
+      }
+
+      document.getElementById('resultScore').textContent = `${this.roundCorrectCount} / ${totalQ}`;
+      document.getElementById('resultCombo').textContent = `${this.maxCombo} 콤보`;
+      document.getElementById('resultPoints').textContent = alreadyRewarded ? '+0P (완료)' : `+${earnedPoints}P`;
+      document.getElementById('resultTitle').textContent = `🤖 ${setDate} AI 신작 완료!`;
+      document.getElementById('resultSubtitle').textContent = alreadyRewarded
+        ? '이미 완료 보상을 받은 날짜의 AI 신작입니다. 복습까지 완벽해요!'
+        : `뮤즈·피클 AI 신작 ${totalQ}문항 중 ${this.roundCorrectCount}문항 정답! +${earnedPoints}P 적립되었습니다.`;
+      document.getElementById('resultMascot').textContent = '🤖';
+      if (btnNextRound) btnNextRound.style.display = 'none';
+      if (resultFailActions) resultFailActions.style.display = 'none';
+      if (btnEliminated) btnEliminated.style.display = 'none';
     } else {
       document.getElementById('resultTitle').textContent = '오늘의 퀴즈 완료! 💕';
       document.getElementById('resultSubtitle').textContent = '꾸준히 풀다 보면 우리말과 한자 실력이 쑥쑥 자라나요!';
@@ -7890,7 +8357,7 @@ class HaruMatchumApp {
   openWhatsNewModal() {
     if (!this.modalWhatsNew) return;
 
-    const currentVer = (this.versionMeta && this.versionMeta.version) || this.APP_VERSION || '3.7.5';
+    const currentVer = (this.versionMeta && this.versionMeta.version) || this.APP_VERSION || '3.8.0';
     const badge = document.getElementById('whatsNewVersionBadge');
     if (badge) badge.textContent = `v${currentVer}`;
 
@@ -11098,7 +11565,7 @@ class HaruMatchumApp {
     setTimeout(() => {
       try {
         const url = new URL(window.location.origin + window.location.pathname);
-        url.searchParams.set('_v', this.APP_VERSION || '3.7.5');
+        url.searchParams.set('_v', this.APP_VERSION || '3.8.0');
         url.searchParams.set('_t', Date.now());
         window.location.replace(url.toString());
       } catch (e) {
