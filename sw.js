@@ -3,7 +3,7 @@
  * Handles App Lifecycle, Background Push Notifications, Vibration & Realtime Message Routing
  */
 
-const CACHE_NAME = 'haru-pwa-v3.7.5';
+const CACHE_NAME = 'haru-pwa-v3.8.0';
 
 // 1. Service Worker Installation
 self.addEventListener('install', (event) => {

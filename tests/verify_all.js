@@ -213,8 +213,8 @@ const srv = server.listen(TEST_PORT, async () => {
     assert(appCode.includes('checkAppVersionUpdate'), 'app.js must include checkAppVersionUpdate');
     assert(appCode.includes('isServerVersionNewer'), 'app.js must include isServerVersionNewer');
     assert(appCode.includes('meta[name="app-version"]'), 'app.js must query meta app-version');
-    assert(indexHtml.includes('<meta name="app-version" content="3.7.5">'), 'index.html must include meta app-version 3.7.5');
-    assert(indexHtml.includes('<link rel="stylesheet" href="style.css?v=3.7.5">'), 'index.html must cache-bust style.css with v3.7.5');
+    assert(indexHtml.includes('<meta name="app-version" content="3.8.0">'), 'index.html must include meta app-version 3.8.0');
+    assert(indexHtml.includes('<link rel="stylesheet" href="style.css?v=3.8.0">'), 'index.html must cache-bust style.css with v3.8.0');
     assert(indexHtml.includes('(최대 2개 보유)'), 'index.html must specify (최대 2개 보유)');
 
     // 15. v2.6.1 Ending Collision Fix & Self-Healing Guard check
@@ -297,7 +297,7 @@ const srv = server.listen(TEST_PORT, async () => {
     const verRes = await request('GET', '/api/version');
     assert.strictEqual(verRes.status, 200, 'GET /api/version must return 200');
     assert.strictEqual(verRes.data.success, true, 'GET /api/version success must be true');
-    assert.strictEqual(verRes.data.version, '3.7.5', 'GET /api/version version must be 3.7.5');
+    assert.strictEqual(verRes.data.version, '3.8.0', 'GET /api/version version must be 3.8.0');
     const verCc = verRes.headers['cache-control'] || '';
     assert(verCc.includes('no-store'), 'GET /api/version cache-control must include no-store');
 
@@ -524,7 +524,7 @@ const srv = server.listen(TEST_PORT, async () => {
 
     // 30. v3.5.2 Direct Chat Window on Notification Click Verification
     const swCode = fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8');
-    assert(swCode.includes("const CACHE_NAME = 'haru-pwa-v3.7.5';"), 'sw.js must bump cache name');
+    assert(swCode.includes("const CACHE_NAME = 'haru-pwa-v3.8.0';"), 'sw.js must bump cache name');
     assert(swCode.includes("OPEN_CHAT"), 'sw.js must dispatch OPEN_CHAT on click');
     assert(serverCode.includes('/?open=chat&withUser='), 'server.js must send chat target url');
     assert(appCode.includes('handleUrlNavigation()'), 'app.js must implement handleUrlNavigation()');
@@ -537,7 +537,7 @@ const srv = server.listen(TEST_PORT, async () => {
     assert(appCode.includes("this.updateMascotMood('happy'"), 'app.js must update mascot greeting dynamically in renderUserProfile');
 
     // Bug 2: Version badge dynamic & synced
-    assert(indexHtml.includes('id="quickReloadVersionBadge" class="version-badge">v3.7.5</span>'), 'index.html must have v3.7.5 badge');
+    assert(indexHtml.includes('id="quickReloadVersionBadge" class="version-badge">v3.8.0</span>'), 'index.html must have v3.8.0 badge');
     assert(indexHtml.includes('title="v3.5 업데이트 소식 다시 보기"'), 'index.html must have v3.5 whats new title');
     assert(appCode.includes("url.searchParams.set('_v', this.APP_VERSION"), 'app.js must use dynamic APP_VERSION on reload');
 
@@ -1103,11 +1103,25 @@ const srv = server.listen(TEST_PORT, async () => {
     assert(latestAppJs.includes("document.readyState === 'loading'"), 'app.js must check document.readyState === loading');
     assert(latestWwwAppJs.includes("startHaruApp"), 'www/app.js must mirror startHaruApp() function');
     assert(latestWwwAppJs.includes("document.readyState === 'loading'"), 'www/app.js must mirror readyState check');
-    assert(latestAppJs.includes("this.APP_VERSION = metaVer || '3.7.5';"), 'app.js must default to 3.7.5');
-    assert(latestIndexHtml.includes('<script src="app.js?v=3.7.5"></script>'), 'index.html must cache-bust app.js with v3.7.5');
-    assert(latestIndexHtml.includes('<link rel="stylesheet" href="style.css?v=3.7.5">'), 'index.html must cache-bust style.css with v3.7.5');
-    assert(latestSwJs.includes("const CACHE_NAME = 'haru-pwa-v3.7.5';"), 'sw.js must define haru-pwa-v3.7.5 cache name');
-    assert.strictEqual(latestVerJson.version, '3.7.5', 'version.json must be 3.7.5');
+    assert(latestAppJs.includes("this.APP_VERSION = metaVer || '3.8.0';"), 'app.js must default to 3.8.0');
+    assert(latestIndexHtml.includes('<script src="app.js?v=3.8.0"></script>'), 'index.html must cache-bust app.js with v3.8.0');
+    assert(latestIndexHtml.includes('<link rel="stylesheet" href="style.css?v=3.8.0">'), 'index.html must cache-bust style.css with v3.8.0');
+    assert(latestSwJs.includes("const CACHE_NAME = 'haru-pwa-v3.8.0';"), 'sw.js must define haru-pwa-v3.8.0 cache name');
+    assert.strictEqual(latestVerJson.version, '3.8.0', 'version.json must be 3.8.0');
+
+    // 45. v3.8.0 AI Daily 10-Question (Muse 5 + Pickle 5) UI & API Verification
+    assert(latestIndexHtml.includes('id="aiDailyCard"'), 'index.html must include aiDailyCard');
+    assert(latestIndexHtml.includes('id="aiDailyDateSelect"'), 'index.html must include aiDailyDateSelect');
+    assert(latestIndexHtml.includes('id="aiBankTotalPill"'), 'index.html must include aiBankTotalPill');
+    assert(latestIndexHtml.includes('id="btnToggleMuseHint"'), 'index.html must include zero-cost btnToggleMuseHint');
+    assert(!latestIndexHtml.includes('data-asst="bird"'), 'index.html must NOT include Bird assistant filter');
+    assert(latestAppJs.includes('loadAiDailyMeta'), 'app.js must define loadAiDailyMeta');
+    assert(latestAppJs.includes('startAiDailyQuiz'), 'app.js must define startAiDailyQuiz');
+    assert(latestAppJs.includes('renderRichText'), 'app.js must define XSS-safe renderRichText');
+    const aiDailyRes = await request('GET', '/api/questions/ai-daily');
+    assert.strictEqual(aiDailyRes.status, 200, 'GET /api/questions/ai-daily must return 200');
+    assert.strictEqual(aiDailyRes.data.success, true);
+    assert.strictEqual(aiDailyRes.data.scheduledTimeKst, '03:20');
 
     // 44. v3.7.5 Comprehensive Security, Crash Fixes, IME, Lazy Loading & Guidelines Verification
     console.log('Testing Section 44: v3.7.5 Security Hardening, Runtime Crash Fixes, IME & Lazy Loading...');

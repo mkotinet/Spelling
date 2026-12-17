@@ -21,6 +21,9 @@ const VAPID_FILE = path.join(DATA_DIR, "vapid_keys.json");
 const PUSH_SUBS_FILE = path.join(DATA_DIR, "push_subscriptions.json");
 const GROUPS_FILE = path.join(DATA_DIR, "groups.json");
 const BATTLE_ROOMS_FILE = path.join(DATA_DIR, "battle_rooms.json");
+const AI_DAILY_QUESTIONS_FILE = path.join(DATA_DIR, "ai_daily_questions.json");
+const AI_DAILY_SETS_FILE = path.join(DATA_DIR, "ai_daily_sets.json");
+const AI_DAILY_MAX_DATES = 90;
 const PHOTO_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (1 day) automatic deletion
 
 // Web Push Module & VAPID Setup (v2.9.14)
@@ -260,6 +263,201 @@ function saveBattleRooms(rooms) {
   } catch (e) {
     console.error("Battle Rooms Save Error:", e);
   }
+}
+
+// 🤖 v3.8.0 AI 비서 일일 신작 10제 (뮤즈 5 + 피클 5, 누적 저장소)
+function loadAiDailyQuestions() {
+  try {
+    if (fs.existsSync(AI_DAILY_QUESTIONS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AI_DAILY_QUESTIONS_FILE, "utf8"));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch (e) {
+    console.error("AI Daily Questions Load Error:", e);
+  }
+  return [];
+}
+
+function saveAiDailyQuestions(questions) {
+  try {
+    atomicWriteJSON(AI_DAILY_QUESTIONS_FILE, Array.isArray(questions) ? questions : []);
+  } catch (e) {
+    console.error("AI Daily Questions Save Error:", e);
+  }
+}
+
+function loadAiDailySets() {
+  try {
+    if (fs.existsSync(AI_DAILY_SETS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AI_DAILY_SETS_FILE, "utf8"));
+      return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+    }
+  } catch (e) {
+    console.error("AI Daily Sets Load Error:", e);
+  }
+  return {};
+}
+
+function saveAiDailySets(sets) {
+  try {
+    atomicWriteJSON(AI_DAILY_SETS_FILE, sets || {});
+  } catch (e) {
+    console.error("AI Daily Sets Save Error:", e);
+  }
+}
+
+function verifyInternalAiToken(req) {
+  const configured = String(process.env.HARUQUIZ_INTERNAL_TOKEN || process.env.SPELLING_INTERNAL_TOKEN || "").trim();
+  if (!configured) {
+    return { ok: false, status: 503, message: "Internal AI import token is not configured" };
+  }
+  const headerToken = String(req.headers["x-internal-token"] || "").trim();
+  const bearerHeader = String(req.headers["authorization"] || "").trim();
+  const provided = headerToken || (bearerHeader.startsWith("Bearer ") ? bearerHeader.slice(7).trim() : "");
+  if (!provided) {
+    return { ok: false, status: 403, message: "Missing internal token" };
+  }
+  const expectedBuf = Buffer.from(configured, "utf8");
+  const providedBuf = Buffer.from(provided, "utf8");
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return { ok: false, status: 403, message: "Invalid internal token" };
+  }
+  return { ok: true };
+}
+
+function normalizeAiText(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/\r\n/g, "\n")
+    .trim();
+}
+
+const AI_TEMPLATE_PLACEHOLDERS = [
+  "(문항 본문)",
+  "(첫 번째 보기)",
+  "(두 번째 보기)",
+  "(세 번째 보기)",
+  "(네 번째 보기)",
+  "(힌트)",
+  "(해설)",
+  "(예문)"
+];
+
+function looksLikeAiPlaceholderOrTruncated(text) {
+  const s = normalizeAiText(text);
+  if (!s) return true;
+  if (AI_TEMPLATE_PLACEHOLDERS.some(p => s.includes(p))) return true;
+  if (/(?:\.\.\.|…)\s*$/.test(s)) return true;
+  return false;
+}
+
+function normalizeAiSubject(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "spelling" || s.includes("맞춤법") || s.includes("국어") || s.includes("표기")) return "spelling";
+  if (s === "idiom" || s.includes("속담") || s.includes("관용")) return "idiom";
+  if (s === "hanja" || s.includes("한자") || s.includes("사자성어") || s.includes("고사성어")) return "hanja";
+  if (s === "english" || s.includes("영어") || s.includes("스펠링") || s.includes("영단어")) return "english";
+  return "spelling";
+}
+
+function normalizeAiAssistant(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "muse" || s.includes("뮤즈")) return { id: "muse", label: "뮤즈" };
+  if (s === "pickle" || s.includes("피클")) return { id: "pickle", label: "피클" };
+  return null;
+}
+
+function validateAndNormalizeAiQuestion(raw, setDate, nowIso) {
+  if (!raw || typeof raw !== "object") return null;
+  const rawMeta = (raw.ai_meta && typeof raw.ai_meta === "object") ? raw.ai_meta : {};
+  const assistant = normalizeAiAssistant(rawMeta.assistant || raw.assistant || rawMeta.assistant_label);
+  if (!assistant) return null; // Only Muse & Pickle allowed (no Bird)
+
+  const question = normalizeAiText(raw.question);
+  const sentence = normalizeAiText(raw.sentence);
+  const hint = normalizeAiText(raw.hint);
+  const explanation = normalizeAiText(raw.explanation);
+
+  if (question.length < 8 || looksLikeAiPlaceholderOrTruncated(question)) return null;
+  if (explanation.length < 12 || looksLikeAiPlaceholderOrTruncated(explanation)) return null;
+  if (sentence && looksLikeAiPlaceholderOrTruncated(sentence)) return null;
+
+  const options = Array.isArray(raw.options)
+    ? raw.options.map(o => normalizeAiText(String(o || ""))).filter(Boolean)
+    : [];
+  if (options.length !== 4) return null;
+  if (options.some(o => looksLikeAiPlaceholderOrTruncated(o))) return null;
+  const uniqueOptSet = new Set(options.map(o => o.toLowerCase()));
+  if (uniqueOptSet.size !== 4) return null;
+
+  const answerIndex = Number.isInteger(raw.answerIndex)
+    ? raw.answerIndex
+    : (Number.isInteger(raw.answer) ? raw.answer : -1);
+  if (answerIndex < 0 || answerIndex > 3) return null;
+
+  const subject = normalizeAiSubject(raw.subject || raw.category);
+  const subjectDefaultCategory = {
+    spelling: "AI 국어 맞춤법",
+    idiom: "AI 속담·관용구",
+    hanja: "AI 한자·고사성어",
+    english: "AI 영어 어휘·스펠링"
+  }[subject];
+
+  const dedupeKey = `${subject}|${question.toLowerCase()}|${sentence.toLowerCase()}|${options.map(o => o.toLowerCase()).join("|")}`;
+  const dedupeHash = crypto.createHash("sha256").update(dedupeKey).digest("hex");
+  const compactDate = String(setDate || getKSTDateString()).replace(/-/g, "");
+  const id = `ai_${compactDate}_${dedupeHash.slice(0, 8)}`;
+
+  const correctWord = options[answerIndex] || "";
+  const normalized = {
+    id,
+    subject,
+    category: normalizeAiText(raw.category) || subjectDefaultCategory,
+    level: normalizeAiText(raw.level) || "AI 일일 신작",
+    question,
+    sentence: sentence || "",
+    options,
+    answerIndex,
+    hint: hint || "핵심 어휘와 문맥 단서를 차근차근 비교해 보세요.",
+    explanation,
+    rule: normalizeAiText(raw.rule) || `${assistant.label} AI 해설`,
+    dedupe_hash: dedupeHash,
+    ai_meta: {
+      assistant: assistant.id,
+      assistant_label: assistant.label,
+      set_date: setDate,
+      generated_at: rawMeta.generated_at || nowIso,
+      is_fallback: Boolean(rawMeta.is_fallback),
+      free_hint: true,
+      verified: rawMeta.verified !== undefined ? Boolean(rawMeta.verified) : true
+    }
+  };
+
+  if (raw.standardWord) normalized.standardWord = normalizeAiText(raw.standardWord);
+  else if (subject === "spelling") normalized.standardWord = correctWord;
+
+  if (raw.idiomWord) normalized.idiomWord = normalizeAiText(raw.idiomWord);
+  else if (subject === "idiom") normalized.idiomWord = correctWord;
+
+  if (raw.hanjaWord) normalized.hanjaWord = normalizeAiText(raw.hanjaWord);
+  else if (subject === "hanja") normalized.hanjaWord = correctWord.split("(")[0].trim() || correctWord;
+
+  if (raw.englishWord) normalized.englishWord = normalizeAiText(raw.englishWord);
+  else if (subject === "english") normalized.englishWord = correctWord;
+
+  if (raw.meaning) normalized.meaning = normalizeAiText(raw.meaning);
+  if (raw.dictDefinition) normalized.dictDefinition = normalizeAiText(raw.dictDefinition);
+  if (raw.pos) normalized.pos = normalizeAiText(raw.pos);
+  if (raw.phonetic) normalized.phonetic = normalizeAiText(raw.phonetic);
+  if (raw.sentenceTranslation) normalized.sentenceTranslation = normalizeAiText(raw.sentenceTranslation);
+  if (raw.keyIdioms) normalized.keyIdioms = normalizeAiText(raw.keyIdioms);
+  if (raw.grammar) normalized.grammar = normalizeAiText(raw.grammar);
+  if (raw.exampleSentence) normalized.exampleSentence = normalizeAiText(raw.exampleSentence);
+  if (Array.isArray(raw.hanjaChars) && raw.hanjaChars.length > 0) normalized.hanjaChars = raw.hanjaChars;
+  if (Array.isArray(raw.images) && raw.images.length > 0) normalized.images = raw.images;
+
+  return normalized;
 }
 
 // ⚔️ 퀴즈대결방 전용 신규 아이템 (직관적 한글 명칭 개편)
@@ -1538,6 +1736,225 @@ const server = http.createServer(async (req, res) => {
       success: true,
       ...verData,
       serverTime: new Date().toISOString()
+    });
+  }
+
+  // 9-1. 🤖 AI 비서 일일 신작 10제 내부 이식 API (danmin-ai-hub -> Spelling)
+  if (pathname === "/api/internal/ai-daily/import" && req.method === "POST") {
+    const auth = verifyInternalAiToken(req);
+    if (!auth.ok) {
+      return sendJSON(res, auth.status, { ok: false, success: false, message: auth.message });
+    }
+    try {
+      const body = await parseJSONBody(req, 4 * 1024 * 1024);
+      const rawDate = String(body.date || body.setDate || getKSTDateString()).trim();
+      const setDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : getKSTDateString();
+      const incoming = Array.isArray(body.questions) ? body.questions : [];
+      const nowIso = new Date().toISOString();
+
+      let bank = loadAiDailyQuestions();
+      const sets = loadAiDailySets();
+
+      const byDedupe = new Map();
+      const byId = new Map();
+      bank.forEach((q, idx) => {
+        if (q && q.dedupe_hash) byDedupe.set(q.dedupe_hash, idx);
+        if (q && q.id) byId.set(q.id, idx);
+      });
+
+      const previousSetIds = new Set(
+        (sets[setDate] && Array.isArray(sets[setDate].questionIds)) ? sets[setDate].questionIds : []
+      );
+
+      let added = 0;
+      let updated = 0;
+      let skipped = 0;
+      const setQuestionIds = [];
+      const seenInBatch = new Set();
+
+      for (const rawQ of incoming) {
+        const normalized = validateAndNormalizeAiQuestion(rawQ, setDate, nowIso);
+        if (!normalized) {
+          skipped++;
+          continue;
+        }
+        if (seenInBatch.has(normalized.dedupe_hash)) {
+          skipped++;
+          continue;
+        }
+        seenInBatch.add(normalized.dedupe_hash);
+
+        if (byDedupe.has(normalized.dedupe_hash)) {
+          const existingIdx = byDedupe.get(normalized.dedupe_hash);
+          const existingId = bank[existingIdx].id;
+          normalized.id = existingId;
+          bank[existingIdx] = normalized;
+          updated++;
+          setQuestionIds.push(existingId);
+        } else if (byId.has(normalized.id)) {
+          const existingIdx = byId.get(normalized.id);
+          bank[existingIdx] = normalized;
+          updated++;
+          setQuestionIds.push(normalized.id);
+        } else {
+          bank.push(normalized);
+          const newIdx = bank.length - 1;
+          byDedupe.set(normalized.dedupe_hash, newIdx);
+          byId.set(normalized.id, newIdx);
+          added++;
+          setQuestionIds.push(normalized.id);
+        }
+      }
+
+      const newSetIdSet = new Set(setQuestionIds);
+      // Prune stale IDs from same-date re-import that are not referenced by any other date
+      const referencedByOtherDates = new Set();
+      for (const [d, entry] of Object.entries(sets)) {
+        if (d === setDate || !entry || !Array.isArray(entry.questionIds)) continue;
+        entry.questionIds.forEach(id => referencedByOtherDates.add(id));
+      }
+      const staleIds = new Set();
+      previousSetIds.forEach(id => {
+        if (!newSetIdSet.has(id) && !referencedByOtherDates.has(id)) {
+          staleIds.add(id);
+        }
+      });
+      if (staleIds.size > 0) {
+        bank = bank.filter(q => q && !staleIds.has(q.id));
+      }
+
+      const assistantsSummary = { muse: 0, pickle: 0 };
+      const byIdFinal = new Map(bank.map(q => [q.id, q]));
+      for (const qid of setQuestionIds) {
+        const q = byIdFinal.get(qid);
+        const asst = q && q.ai_meta && q.ai_meta.assistant;
+        if (asst === "muse") assistantsSummary.muse++;
+        else if (asst === "pickle") assistantsSummary.pickle++;
+      }
+
+      sets[setDate] = {
+        date: setDate,
+        generatedAt: nowIso,
+        questionIds: setQuestionIds,
+        assistantsSummary
+      };
+
+      // Retain up to AI_DAILY_MAX_DATES newest dates
+      const sortedDates = Object.keys(sets).sort((a, b) => b.localeCompare(a));
+      if (sortedDates.length > AI_DAILY_MAX_DATES) {
+        for (const oldDate of sortedDates.slice(AI_DAILY_MAX_DATES)) {
+          delete sets[oldDate];
+        }
+      }
+
+      saveAiDailyQuestions(bank);
+      saveAiDailySets(sets);
+
+      try {
+        const logs = loadLogs();
+        logs.push({
+          id: "log_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          username: "danmin-ai-hub",
+          action: "AI_DAILY_IMPORT",
+          ip: req.headers["x-forwarded-for"] || req.socket.remoteAddress || "internal",
+          userAgent: req.headers["user-agent"] || "danmin-ai-hub",
+          kstTime: getKSTTime(),
+          details: { setDate, added, updated, skipped, totalInSet: setQuestionIds.length, assistantsSummary }
+        });
+        saveLogs(logs);
+      } catch (_) {}
+
+      return sendJSON(res, 200, {
+        ok: true,
+        success: true,
+        date: setDate,
+        setDate,
+        added,
+        inserted: added,
+        updated,
+        skipped,
+        totalInSet: setQuestionIds.length,
+        totalAccumulatedAi: bank.length,
+        questionIds: setQuestionIds,
+        assistantsSummary
+      });
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, success: false, message: e.message });
+    }
+  }
+
+  // 9-2. 🤖 AI 비서 일일 신작 10제 조회 API (날짜·비서·과목 필터 + 과거 날짜 목록 + 누적 수)
+  if (pathname === "/api/questions/ai-daily" && req.method === "GET") {
+    const reqUrl = new URL(req.url, "http://localhost");
+    const requestedDate = String(reqUrl.searchParams.get("date") || getKSTDateString()).trim();
+    const assistantFilter = String(reqUrl.searchParams.get("assistant") || "all").trim().toLowerCase();
+    const subjectFilter = String(reqUrl.searchParams.get("subject") || "all").trim().toLowerCase();
+
+    const bank = loadAiDailyQuestions();
+    const sets = loadAiDailySets();
+    const byId = new Map(bank.map(q => [q.id, q]));
+
+    const sortedDates = Object.keys(sets)
+      .filter(d => sets[d] && Array.isArray(sets[d].questionIds) && sets[d].questionIds.length > 0)
+      .sort((a, b) => b.localeCompare(a));
+
+    const availableDates = sortedDates.map(d => {
+      const ids = sets[d].questionIds || [];
+      let muse = 0;
+      let pickle = 0;
+      for (const id of ids) {
+        const q = byId.get(id);
+        const asst = q && q.ai_meta && q.ai_meta.assistant;
+        if (asst === "muse") muse++;
+        else if (asst === "pickle") pickle++;
+      }
+      return { date: d, total: muse + pickle, muse, pickle };
+    });
+
+    let resolvedDate = requestedDate;
+    let fallbackUsed = false;
+    if (!sets[resolvedDate] || !Array.isArray(sets[resolvedDate].questionIds) || sets[resolvedDate].questionIds.length === 0) {
+      if (sortedDates.length > 0) {
+        resolvedDate = sortedDates[0];
+        fallbackUsed = true;
+      }
+    }
+
+    const activeEntry = sets[resolvedDate];
+    const allSetQuestions = (activeEntry && Array.isArray(activeEntry.questionIds))
+      ? activeEntry.questionIds
+          .map(id => byId.get(id))
+          .filter(q => q && q.ai_meta && (q.ai_meta.assistant === "muse" || q.ai_meta.assistant === "pickle"))
+      : [];
+
+    const assistantsSummary = { muse: 0, pickle: 0 };
+    allSetQuestions.forEach(q => {
+      if (q.ai_meta.assistant === "muse") assistantsSummary.muse++;
+      else if (q.ai_meta.assistant === "pickle") assistantsSummary.pickle++;
+    });
+
+    const filtered = allSetQuestions.filter(q => {
+      if (assistantFilter !== "all" && q.ai_meta.assistant !== assistantFilter) return false;
+      if (subjectFilter !== "all" && q.subject !== subjectFilter) return false;
+      return true;
+    });
+
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    return sendJSON(res, 200, {
+      ok: true,
+      success: true,
+      date: resolvedDate,
+      requestedDate,
+      fallbackUsed,
+      assistant: assistantFilter,
+      subject: subjectFilter,
+      total: filtered.length,
+      totalInSet: allSetQuestions.length,
+      totalAccumulatedAi: bank.filter(q => q && q.ai_meta && (q.ai_meta.assistant === "muse" || q.ai_meta.assistant === "pickle")).length,
+      scheduledTimeKst: "03:20",
+      assistantsSummary,
+      availableDates,
+      questions: filtered
     });
   }
 

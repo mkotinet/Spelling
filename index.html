@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>하루맞춤 ✨ 매일매일 반짝이는 국어 맞춤법 챌린지</title>
   <meta name="description" content="국립국어원 표준국어대사전 기반 재미있는 데일리 맞춤법 퀴즈와 랭킹 시스템! 초중고 맞춤법 완벽 마스터">
-  <meta name="app-version" content="3.7.5">
+  <meta name="app-version" content="3.8.0">
   <meta name="theme-color" content="#ec4899">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -17,7 +17,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <link rel="stylesheet" href="style.css?v=3.7.5">
+  <link rel="stylesheet" href="style.css?v=3.8.0">
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
 </head>
@@ -161,6 +161,34 @@
         </div>
       </div>
 
+      <!-- 🤖 v3.8.0 AI 비서 일일 신작 10제 (뮤즈 5 + 피클 5, 누적 저장·과거 날짜 선택) -->
+      <div id="aiDailyCard" class="ai-daily-card" aria-label="AI 비서 일일 신작 10제">
+        <div class="ai-daily-header">
+          <div class="ai-daily-title-row">
+            <span class="ai-daily-badge">🤖 AI 신작 10제</span>
+            <span id="aiBankTotalPill" class="ai-bank-total-pill">누적 AI 0문항</span>
+          </div>
+          <span class="ai-daily-schedule">매일 03:20 KST 자동 출제 · 뮤즈·피클 무료 힌트</span>
+        </div>
+        <div class="ai-daily-controls">
+          <div class="ai-asst-chips" role="group" aria-label="출제 AI 비서 선택">
+            <button type="button" class="ai-asst-chip active" data-asst="all">🤖 전체 <span id="aiCountAll">0</span></button>
+            <button type="button" class="ai-asst-chip" data-asst="muse">📘 뮤즈 <span id="aiCountMuse">0</span></button>
+            <button type="button" class="ai-asst-chip" data-asst="pickle">📙 피클 <span id="aiCountPickle">0</span></button>
+          </div>
+          <label class="ai-date-select-wrap">
+            <span class="sr-only">AI 신작 출제 날짜 선택</span>
+            <select id="aiDailyDateSelect" class="ai-date-select" aria-label="AI 신작 출제 날짜 선택">
+              <option value="">출제 내역 불러오는 중...</option>
+            </select>
+          </label>
+        </div>
+        <div class="ai-daily-footer">
+          <span id="aiDailyMetaLine" class="ai-daily-meta-line">오늘의 뮤즈·피클 AI 신작을 불러오는 중입니다...</span>
+          <button id="btnStartAiDaily" class="ai-daily-start-btn" type="button" disabled>신작 풀기 ▶</button>
+        </div>
+      </div>
+
       <!-- Mode Cards Grid -->
       <div class="mode-grid">
         <div id="btnStartDaily" class="mode-card primary">
@@ -214,7 +242,7 @@
         <button id="btnQuickReload" class="quick-reload-btn" type="button" title="브라우저 캐시를 지우고 최신 앱 화면으로 새로고침합니다" style="flex: 1; min-width: 220px;">
           <span class="reload-spin-icon">🔄</span>
           <span>최신 버전으로 화면 새로고침</span>
-          <span id="quickReloadVersionBadge" class="version-badge">v3.7.5</span>
+          <span id="quickReloadVersionBadge" class="version-badge">v3.8.0</span>
         </button>
         <button id="btnOpenWhatsNew" class="whats-new-pill-btn" type="button" title="v3.5 업데이트 소식 다시 보기">
           <span>📢</span>
@@ -254,6 +282,7 @@
 
         <!-- Question Content -->
         <div class="quiz-content">
+          <div id="aiQuestionMetaBar" class="ai-q-meta-bar" style="display: none;"></div>
           <div id="quizPrompt" class="quiz-prompt">Q1. 다음 중 올바른 맞춤법을 골라보세요.</div>
           
           <div class="quiz-sentence-box">
@@ -266,6 +295,21 @@
             <div id="quizSentence" class="quiz-sentence">
               오늘따라 <span class="highlight">[ 왠지 / 웬지 ]</span> 기분이 좋아!
             </div>
+          </div>
+
+          <!-- 🤖 v3.8.0 Zero-Cost Muse/Pickle Inline Hint Toggle (Never deducts paid 돋보기 item) -->
+          <div id="museHintWrap" class="muse-hint-wrap" style="display: none;">
+            <button id="btnToggleMuseHint" class="muse-hint-toggle" type="button" aria-expanded="false">
+              <span class="muse-hint-left">
+                <span aria-hidden="true">💡</span>
+                <span id="museHintBtnLabel">뮤즈의 힌트 보기</span>
+              </span>
+              <span class="muse-hint-right">
+                <span class="muse-hint-free-pill">무료</span>
+                <span id="museHintChevron" class="muse-hint-chevron" aria-hidden="true">▼</span>
+              </span>
+            </button>
+            <div id="museHintBody" class="muse-hint-body" style="display: none;"></div>
           </div>
 
           <!-- Quiz Game Item Bar with Cute Icons (Responsive Single Row with Horizontal Swipe) -->
@@ -2121,8 +2165,8 @@
   </div>
 
   <!-- Scripts (Default Spelling bank only; Idiom/Hanja/English 19.8MB loaded on-demand via loadSubjectBank) -->
-  <script src="questions.js?v=3.7.5"></script>
-  <script src="stickers.js?v=3.7.5"></script>
-  <script src="app.js?v=3.7.5"></script>
+  <script src="questions.js?v=3.8.0"></script>
+  <script src="stickers.js?v=3.8.0"></script>
+  <script src="app.js?v=3.8.0"></script>
 </body>
 </html>
