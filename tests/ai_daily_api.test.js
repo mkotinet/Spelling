@@ -186,14 +186,29 @@ const srv = server.listen(TEST_PORT, async () => {
     assert.strictEqual(latestRes.data.totalAccumulatedAi, 3);
 
     // 6. Same-date re-import prunes stale IDs without affecting other dates
+    //    AND rejects answer-explanation mismatch / self-contradiction ("얼구" vs "귀띔" / "잠시만요")
     const reimportDay1 = await request('POST', '/api/internal/ai-daily/import', {
       'X-Internal-Token': process.env.HARUQUIZ_INTERNAL_TOKEN
     }, {
       date: '2026-12-18',
-      questions: [samplePayload.questions[0]]
+      questions: [
+        samplePayload.questions[0],
+        {
+          subject: 'spelling',
+          question: '다음 빈칸에 들어갈 가장 알맞은 말을 고르세요.',
+          sentence: '오랫동안 연락이 뜸했던 친구로부터 카페에서 만나자는 [ (     ) ]를 받았다.',
+          options: ['얼씨구', '연락', '얼김에', '얼구'],
+          answerIndex: 3,
+          rule: "한글 맞춤법 제57항 (아, 잠시만요! '얼구'라는 엉뚱한 단어를 고르는 문제가 아니라...)",
+          hint: '올바른 표기를 떠올려 보세요.',
+          explanation: "【핵심 규정】 한글 맞춤법 제34항에 따라 '귀띔'이 표준어입니다.",
+          ai_meta: { assistant: 'muse' }
+        }
+      ]
     });
     assert.strictEqual(reimportDay1.status, 200);
-    assert.strictEqual(reimportDay1.data.totalInSet, 1);
+    assert.strictEqual(reimportDay1.data.totalInSet, 1, 'Contradictory 얼구/귀띔 question must be rejected');
+    assert.strictEqual(reimportDay1.data.skipped, 1, 'Contradictory question must be counted as skipped');
     assert.strictEqual(reimportDay1.data.totalAccumulatedAi, 2, 'Stale question from 2026-12-18 should be pruned while 2026-12-19 stays');
 
     console.log('✅ All Spelling AI Daily API TDD tests passed!');

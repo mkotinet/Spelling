@@ -344,6 +344,46 @@ const AI_TEMPLATE_PLACEHOLDERS = [
   "(예문)"
 ];
 
+const AI_SELF_CONTRADICTION_MARKERS = [
+  "잠시만요",
+  "아, 잠시",
+  "엉뚱한 단어",
+  "수정하겠습니다",
+  "다시 생각해보니",
+  "다시 작성",
+  "죄송합니다"
+];
+
+function hasAiSelfContradiction(text) {
+  const s = normalizeAiText(text);
+  if (!s) return false;
+  return AI_SELF_CONTRADICTION_MARKERS.some(m => s.includes(m));
+}
+
+function answerMatchesExplanation(correctOption, explanation) {
+  const opt = normalizeAiText(correctOption).toLowerCase();
+  const exp = normalizeAiText(explanation).toLowerCase();
+  if (!opt || !exp) return false;
+  if (exp.includes(opt)) return true;
+  // Hanja format: "乾坤一擲 (건곤일척)" -> check both Hanja part and Hangul reading
+  const parenMatch = /^([^\(]+)\(([^\)]+)\)/.exec(opt);
+  if (parenMatch) {
+    const left = parenMatch[1].trim();
+    const right = parenMatch[2].trim();
+    if ((left && exp.includes(left)) || (right && exp.includes(right))) return true;
+  }
+  // Conjugated Korean verb/adjective stem (e.g. "들이치고" vs "들이치다"): match leading stem (>= 2 chars)
+  const cleanTokens = opt.split(/\s+/).filter(Boolean);
+  for (const tok of cleanTokens) {
+    if (tok.length >= 3 && /^[가-힣]+$/.test(tok)) {
+      const stemLen = tok.length >= 4 ? tok.length - 1 : 2;
+      const stem = tok.slice(0, stemLen);
+      if (exp.includes(stem)) return true;
+    }
+  }
+  return false;
+}
+
 function looksLikeAiPlaceholderOrTruncated(text) {
   const s = normalizeAiText(text);
   if (!s) return true;
@@ -378,10 +418,13 @@ function validateAndNormalizeAiQuestion(raw, setDate, nowIso) {
   const sentence = normalizeAiText(raw.sentence);
   const hint = normalizeAiText(raw.hint);
   const explanation = normalizeAiText(raw.explanation);
+  const ruleText = normalizeAiText(raw.rule);
 
-  if (question.length < 8 || looksLikeAiPlaceholderOrTruncated(question)) return null;
-  if (explanation.length < 12 || looksLikeAiPlaceholderOrTruncated(explanation)) return null;
-  if (sentence && looksLikeAiPlaceholderOrTruncated(sentence)) return null;
+  if (question.length < 8 || looksLikeAiPlaceholderOrTruncated(question) || hasAiSelfContradiction(question)) return null;
+  if (explanation.length < 12 || looksLikeAiPlaceholderOrTruncated(explanation) || hasAiSelfContradiction(explanation)) return null;
+  if (sentence && (looksLikeAiPlaceholderOrTruncated(sentence) || hasAiSelfContradiction(sentence))) return null;
+  if (ruleText && hasAiSelfContradiction(ruleText)) return null;
+  if (hint && hasAiSelfContradiction(hint)) return null;
 
   const options = Array.isArray(raw.options)
     ? raw.options.map(o => normalizeAiText(String(o || ""))).filter(Boolean)
@@ -395,6 +438,7 @@ function validateAndNormalizeAiQuestion(raw, setDate, nowIso) {
     ? raw.answerIndex
     : (Number.isInteger(raw.answer) ? raw.answer : -1);
   if (answerIndex < 0 || answerIndex > 3) return null;
+  if (!answerMatchesExplanation(options[answerIndex], explanation)) return null;
 
   const subject = normalizeAiSubject(raw.subject || raw.category);
   const subjectDefaultCategory = {
